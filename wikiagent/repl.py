@@ -36,7 +36,9 @@ def report_ingest(router: Router, rel_path: str) -> None:
     prompt underneath it, so every report ends by redrawing one.
     """
     print(f"\n[watcher] new source detected: {rel_path} — ingesting…")
-    print(f"[watcher] {router.run_ingest(f'sources/{rel_path}')}")
+    report = router.run_ingest(f"sources/{rel_path}")
+    router.note_watcher_ingest(rel_path, report)
+    print(f"[watcher] {report}")
     print(_current_prompt, end="", flush=True)
 
 

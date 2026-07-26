@@ -22,7 +22,8 @@ def test_watcher_picks_up_docx(tmp_path):
 
 
 def test_report_ingest_reprints_prompt(capsys):
-    router = SimpleNamespace(run_ingest=lambda source: "ingested")
+    router = SimpleNamespace(run_ingest=lambda source: "ingested",
+                             note_watcher_ingest=lambda rel_path, report: None)
     report_ingest(router, "notes.txt")
     out = capsys.readouterr().out
     assert out.endswith(PROMPT)
@@ -32,14 +33,16 @@ def test_report_ingest_reprints_whichever_prompt_is_currently_active(monkeypatch
     # e.g. the watcher fires while the y/n save prompt (not the main "> ") is
     # the one actually blocked on input() — the reprint must match, not lie.
     monkeypatch.setattr(repl, "_current_prompt", SAVE_PROMPT)
-    router = SimpleNamespace(run_ingest=lambda source: "ingested")
+    router = SimpleNamespace(run_ingest=lambda source: "ingested",
+                             note_watcher_ingest=lambda rel_path, report: None)
     report_ingest(router, "notes.txt")
     assert capsys.readouterr().out.endswith(SAVE_PROMPT)
 
 
 def test_report_ingest_runs_under_sources_prefix(capsys):
     calls = []
-    router = SimpleNamespace(run_ingest=lambda source: calls.append(source) or "ok")
+    router = SimpleNamespace(run_ingest=lambda source: calls.append(source) or "ok",
+                             note_watcher_ingest=lambda rel_path, report: None)
     report_ingest(router, "notes.txt")
     assert calls == ["sources/notes.txt"]
 

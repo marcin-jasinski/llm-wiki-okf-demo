@@ -46,6 +46,22 @@ def test_ingest_executes_tool_calls_and_returns_summary(wiki):
     assert roles.count("tool") == 2
 
 
+def test_ingest_nudges_past_narration_without_a_write(wiki):
+    # Weak model announces the next step instead of doing it (no tool_calls) —
+    # ingest must not accept that as a finished operation.
+    client = FakeClient([
+        msg(tool_calls=[tool_call("read_file", {"path": "sources/a.txt"})]),
+        msg(content="I have read the source. I will now ingest it into the wiki."),
+        msg(tool_calls=[tool_call("write_file", {
+            "path": "wiki/concepts/alpha.md",
+            "content": "---\ntype: Concept\n---\nalpha\n"})]),
+        msg(content="Ingested a.txt into 1 page."),
+    ])
+    result = make_ops(wiki, client).ingest("sources/a.txt")
+    assert result.startswith("Ingested a.txt into 1 page.")
+    assert (wiki / "wiki" / "concepts" / "alpha.md").exists()
+
+
 def test_query_has_no_write_tool(wiki):
     client = FakeClient([msg(content="The answer.")])
     answer = make_ops(wiki, client).query("what is alpha?", open_browser=False)

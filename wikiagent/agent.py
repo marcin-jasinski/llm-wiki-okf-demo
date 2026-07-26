@@ -238,12 +238,22 @@ blockquote {{ border-left: 3px solid #ccc; margin-left: 0; padding-left: 1em; co
 """
 
 
-def run_tool_loop(client, model: str, messages: list, tools: list, dispatch) -> str:
+def run_tool_loop(client, model: str, messages: list, tools: list, dispatch,
+                  required_tool: str | None = None) -> str:
     """Run one tool-calling exchange to completion (ADR 0002).
 
     Mutates `messages` in place so callers (the Router REPL) can keep a
     running conversation. `dispatch(name, args) -> str` executes a tool.
+
+    `required_tool`, when set, names a tool the operation cannot be done
+    without (e.g. Ingest can never finish without a write_file). Weak models
+    sometimes narrate the next step ("I will now ingest it...") instead of
+    actually calling the tool, and the API turn ends with no tool_calls —
+    which used to read as a completed final answer. If that tool was never
+    called, treat the reply as a status update, not a finish, and nudge the
+    model to keep going instead of ending the operation early.
     """
+    required_tool_called = required_tool is None
     for _ in range(MAX_ITERATIONS):
         response = client.chat.completions.create(
             model=model, messages=messages, tools=tools
@@ -257,7 +267,14 @@ def run_tool_loop(client, model: str, messages: list, tools: list, dispatch) -> 
         m = response.choices[0].message
         if not m.tool_calls:
             messages.append({"role": "assistant", "content": m.content})
-            return m.content or ""
+            if required_tool_called:
+                return m.content or ""
+            messages.append({
+                "role": "user",
+                "content": f"You described the next step but did not call {required_tool}. "
+                           "The task is not done — call it now instead of describing it.",
+            })
+            continue
         messages.append(
             {
                 "role": "assistant",
@@ -276,6 +293,8 @@ def run_tool_loop(client, model: str, messages: list, tools: list, dispatch) -> 
             }
         )
         for c in m.tool_calls:
+            if c.function.name == required_tool:
+                required_tool_called = True
             # stderr: stdout belongs to the MCP stdio transport in mcp_server.py
             print(
                 f"  [{c.function.name}] {c.function.arguments[:120]}", file=sys.stderr
@@ -460,7 +479,7 @@ class Operations:
             return f"error: {type(e).__name__}: {e}"
 
     def _loop(self, operation_prompt: str, user_msg: str, tool_names: list[str],
-              dispatch=None) -> str:
+              dispatch=None, required_tool: str | None = None) -> str:
         messages = [
             {"role": "system", "content": self._system_prompt(operation_prompt)},
             {"role": "user", "content": user_msg},
@@ -471,6 +490,7 @@ class Operations:
             messages,
             [TOOL_SPECS[n] for n in tool_names],
             dispatch or self._dispatch,
+            required_tool=required_tool,
         )
 
     def ingest(self, source: str) -> str:
@@ -479,6 +499,7 @@ class Operations:
             INGEST_PROMPT,
             f"Ingest this source: {source}",
             ["read_file", "write_file", "list_dir", "grep", "fetch_url", "append_log"],
+            required_tool="write_file",
         )
         # Backstop the LLM's index update: guarantee every new page is cataloged
         # even if the ingest forgot to (or its index write was rejected).

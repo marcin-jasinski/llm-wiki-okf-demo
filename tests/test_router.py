@@ -118,6 +118,30 @@ def test_file_answer_tool_no_longer_offered():
     assert "file_answer" not in names
 
 
+def test_watcher_ingest_note_reaches_next_turn(tmp_path):
+    client = FakeClient([msg(content="Yes, that one finished — 2 pages were created.")])
+    router = make_router(tmp_path, client)
+    router.note_watcher_ingest("runbook.docx", "Ingested runbook.docx into 2 pages.")
+    router.handle("Are you still ingesting docs?")
+    contents = [m.get("content") for m in client.calls[0]["messages"]]
+    assert any("runbook.docx" in (c or "") for c in contents)
+    # a status question must not re-trigger a fresh ingest
+    assert router.ops.log == []
+
+
+def test_watcher_notes_only_consumed_once(tmp_path):
+    client = FakeClient([msg(content="ok"), msg(content="ok again")])
+    router = make_router(tmp_path, client)
+    router.note_watcher_ingest("a.docx", "Ingested a.docx into 1 page.")
+    router.handle("first turn")
+    assert router.watcher_notes == []
+    router.handle("second turn")
+    # the note is folded in once and then just persists as normal history —
+    # it must not be duplicated on the second turn
+    contents = [m.get("content") for m in client.calls[1]["messages"]]
+    assert sum("a.docx" in (c or "") for c in contents) == 1
+
+
 def test_new_files_detects_only_additions(tmp_path):
     (tmp_path / "old.txt").write_text("x", encoding="utf-8")
     seen = set(new_files(tmp_path, set()))

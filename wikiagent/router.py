@@ -23,7 +23,11 @@ right tool; you never read or write wiki files yourself:
 - verify_page: check one wiki page's claims against the code in code/ (read-only).
 - verify_wiki: the same check across every page.
 Relay each tool's result back to the user concisely. If the request matches no tool, just
-answer conversationally and mention what you can do."""
+answer conversationally and mention what you can do.
+You may also see `[background]` system notes reporting a source the file watcher already
+ingested on its own. Use those to answer status questions ("are you still ingesting X?",
+"did that finish?") — never call ingest_source again for a source already reported that way
+unless the user names a new file or explicitly asks you to redo it."""
 
 ROUTER_TOOLS = [
     tool_spec("ingest_source", "Integrate a sources/ file or URL into the wiki.",
@@ -68,10 +72,28 @@ class Router:
         # verifications awaiting the apply y/n (ADR 0018)
         self.pending_records: list[dict] = []
         self.messages = [{"role": "system", "content": ROUTER_PROMPT}]
+        # Background ingests the watcher thread reported since the last turn,
+        # queued here rather than appended straight to self.messages: messages
+        # is only ever mutated from the REPL thread this way, so a watcher
+        # ingest landing mid-turn can't interleave with an in-flight tool loop.
+        self.watcher_notes: list[str] = []
+
+    def note_watcher_ingest(self, rel_path: str, report: str) -> None:
+        """Record a watcher-triggered ingest so the router can answer questions
+        about it. Without this, the router has no memory of ingests the watcher
+        ran directly (it calls run_ingest, bypassing handle()/messages entirely),
+        so a status question like "are you still ingesting docs?" had nothing to
+        go on and got misread as a fresh ingest_source("docs") command."""
+        self.watcher_notes.append(
+            f"[background] the file watcher ingested sources/{rel_path} automatically. "
+            f"Result: {report}"
+        )
 
     def handle(self, text: str) -> str:
         self.awaiting_save = False
         self.pending_records = []
+        while self.watcher_notes:
+            self.messages.append({"role": "system", "content": self.watcher_notes.pop(0)})
         self.messages.append({"role": "user", "content": text})
         return run_tool_loop(self.client, self.model, self.messages,
                              ROUTER_TOOLS, self._dispatch)
