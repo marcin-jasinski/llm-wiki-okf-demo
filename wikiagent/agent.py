@@ -1,5 +1,5 @@
-"""The three Operations (Ingest, Query, Lint) and their inner tool-calling
-loop over the six file primitives (ADR 0002, README).
+"""The four Operations (Ingest, Query, Lint, Verify) and their inner tool-calling
+loop over the six file primitives (ADR 0002, ADR 0018, README).
 """
 
 import json
@@ -58,7 +58,10 @@ from wikiagent.primitives import SandboxError
 
 # Full-wiki Lint reads every page before it writes fixes, so it needs more
 # headroom than a single Ingest; ceiling stays low enough to stop a runaway loop.
-MAX_ITERATIONS = 40
+# Verify explores a source tree on top of that (ADR 0018) — it runs one page at
+# a time precisely so this budget is per-page and cannot be silently used up
+# part-way through a wiki, which would look like "no drift found".
+MAX_ITERATIONS = 60
 
 STR = {"type": "string"}
 
@@ -81,7 +84,8 @@ def tool_spec(name, description, params, required):
 TOOL_SPECS = {
     "read_file": tool_spec(
         "read_file",
-        "Read a file. Paths start with wiki/ (the wiki) or sources/ (read-only raw sources).",
+        "Read a file. Paths start with wiki/ (the wiki), sources/ (read-only raw "
+        "sources) or code/ (read-only source checkout).",
         {"path": STR},
         ["path"],
     ),
@@ -93,14 +97,17 @@ TOOL_SPECS = {
     ),
     "list_dir": tool_spec(
         "list_dir",
-        "List one directory level under wiki/ or sources/. Subdirectories end with '/'.",
-        {"path": STR},
+        "List a directory under wiki/, sources/ or code/. Subdirectories end with '/'. "
+        "Pass recursive=true to get the whole subtree in one call — always do that "
+        "for code/, whose package directories are deep.",
+        {"path": STR, "recursive": {"type": "boolean"}},
         ["path"],
     ),
     "grep": tool_spec(
         "grep",
         "Regex-search file contents. Returns path:line:text hits.",
-        {"pattern": STR, "root": {"type": "string", "enum": ["wiki", "sources"]}},
+        {"pattern": STR,
+         "root": {"type": "string", "enum": ["wiki", "sources", "code"]}},
         ["pattern"],
     ),
     "fetch_url": tool_spec(
@@ -144,6 +151,11 @@ Operation: Ingest. Integrate the given source into the wiki:
 2. Read wiki/index.md and any related existing pages.
 3. Write or update concept pages capturing the source's key knowledge, cross-linked both ways.
 4. Write a source summary page for the source itself (under `sources/`), citing it.
+If the source states its own provenance (a repository path, revision/commit, author, date — \
+older documents often carry a revision block), record it on every concept page you write from \
+it, as a frontmatter `source_docs:` list of one string per source, e.g. \
+`- "svn://host/arch/design.doc@r4821 — J. Kowalski, 2019-03-14"`. It is the audit trail back \
+to where a claim came from, so keep it verbatim; a flat list of strings, never nested.
 5. Update wiki/index.md and call append_log with a one-line summary.
 Finish with a short plain-text report of what you created and updated."""
 
@@ -151,7 +163,12 @@ QUERY_PROMPT = """\
 Operation: Query (read-only — you have no write tool). Answer the question from the wiki:
 read wiki/index.md, grep for relevant terms, read the relevant pages, then answer.
 Your final message is the answer itself, in markdown, citing wiki pages you drew from as \
-bundle-relative links. If the wiki cannot answer, say what is missing."""
+bundle-relative links. If the wiki cannot answer, say what is missing.
+Pages carry a frontmatter `status:` and may have a `# Verification` section. If a page you \
+answer from is `drift_detected`, or the claim you are relying on sits under a heading marked \
+[DEPRECATED], say so and give the verified position instead — never repeat a superseded \
+claim as if it were current. Pass through the `path:line` code citations a Verification \
+section gives you; they are the evidence for the answer."""
 
 LINT_PROMPT = """\
 Operation: Lint. Fix STRUCTURAL issues only, and ONLY BY ADDING — never remove or \
@@ -167,6 +184,41 @@ preserve every line.
 Do NOT rewrite content, resolve contradictions, or judge staleness — report those instead.
 Call append_log with a one-line summary of the fixes. Finish with a plain-text report of \
 fixes and of any content-level issues you saw but deliberately left alone."""
+
+VERIFY_PROMPT = """\
+Operation: Verify (read-only — you have no write tool). Check what ONE wiki page CLAIMS \
+against what the code in code/ actually DOES.
+
+Method:
+1. Read the page. List its factual claims about the code — endpoints, message/event names, \
+data fields, dependencies, control flow. Ignore prose that makes no checkable claim.
+2. Orient in the code with list_dir(recursive=true), then grep for each claim.
+3. For EVERY claim, establish REACHABILITY before you believe it. Finding the documented \
+string in the code is NOT evidence that the documented behaviour exists: a deprecated or \
+dead class still contains the endpoint it used to call. Grep the declaring symbol; if its \
+only hits are inside its own declaring file, nothing calls it and it is dead code.
+4. Absence must be proved by reading, not by grepping. "There is no POST endpoint" means \
+you read the controller and saw only GETs — a grep that returns nothing proves nothing.
+
+Reply with ONE JSON object and no other text:
+{"findings": [{"claim": "...", "outcome": "...", "found_at": "...", \
+"reachable_from": "...", "code_says": "...", "section": "..."}], "summary": "..."}
+
+- outcome is exactly one of: confirmed | drifted | unreachable | undetermined
+  - confirmed   — the doc matches live, reachable code.
+  - drifted     — the code contradicts the doc.
+  - unreachable — the documented thing exists but nothing calls it.
+  - undetermined— you could not establish it either way from the code. SAY THIS rather \
+than guessing; a wrong "confirmed" is far worse than an honest "undetermined".
+- found_at: `path:line` where the documented thing appears, or "not found in code/".
+- reachable_from: `path:line` of a live call site, or an explicit statement that there is \
+none and why. This field is mandatory — never leave it empty.
+- code_says: for drifted/unreachable, what the code does instead, with `path:line`. If a wiki \
+page you have actually seen documents that replacement, link it too as [Title](/path/page.md) \
+— never guess a path you have not seen listed or grepped.
+- section: the exact heading text on the page this finding concerns, or "" if none.
+- summary: one plain sentence for the human.
+Cite real paths and real line numbers from your grep hits. Never invent a line number."""
 
 HTML_TEMPLATE = """<!doctype html>
 <meta charset="utf-8">
@@ -235,6 +287,49 @@ def run_tool_loop(client, model: str, messages: list, tools: list, dispatch) -> 
     return stopped
 
 
+def _git_dir(code_dir) -> Path | None:
+    """The .git directory governing code_dir, or None if it isn't in a repo."""
+    if not code_dir:
+        return None
+    start = Path(code_dir).resolve()
+    for d in (start, *start.parents):
+        if (d / ".git").is_dir():
+            return d / ".git"
+    return None
+
+
+def git_head(code_dir) -> str:
+    """The code root's current commit, read straight out of .git (ADR 0018).
+
+    No git binary and no subprocess: ADR 0004 keeps the agent from *mutating*
+    git state, and a revision string is a file read. Never an LLM tool — the
+    stamp is applied by us, not chosen by the model. Anything unreadable (not a
+    repo, a worktree's .git file, a packed ref we can't resolve) is "unknown",
+    which is a legitimate stamp: Verify still runs, it just can't say against what.
+
+    Searches upward for .git the way git itself does: CODE_DIR is usually a
+    module or service subdirectory, not the repo root, and a subdirectory is at
+    its repository's commit.
+    """
+    git = _git_dir(code_dir)
+    if git is None:
+        return "unknown"
+    try:
+        head = (git / "HEAD").read_text(encoding="utf-8").strip()
+        if not head.startswith("ref: "):
+            return head[:10]  # detached HEAD
+        ref = head[5:].strip()
+        loose = git / ref
+        if loose.exists():
+            return loose.read_text(encoding="utf-8").strip()[:10]
+        for line in (git / "packed-refs").read_text(encoding="utf-8").splitlines():
+            if line.endswith(f" {ref}"):
+                return line.split()[0][:10]
+        return "unknown"
+    except OSError:
+        return "unknown"
+
+
 def ensure_index_entries(store) -> list[str]:
     """Deterministically guarantee every concept page is linked from index.md.
 
@@ -246,15 +341,13 @@ def ensure_index_entries(store) -> list[str]:
     after any Operation. Returns the paths it added. Used by Ingest, Lint, and
     the answer-filing step so all three routes leave the catalog complete.
     """
-    pages = [p for p in store.walk()
-             if p.endswith(".md") and Path(p).name not in okf.CONFORMANCE_EXEMPT]
     try:
         index = store.read("index.md")
     except (FileNotFoundError, OSError):
         index = ""
     linked = set(okf.LINK_RE.findall(index))
     added, new_lines = [], []
-    for rel in sorted(pages):
+    for rel in okf.concept_pages(store):
         if rel in linked:
             continue
         new_lines.append(okf.index_entry(rel, store.read(rel)))
@@ -311,8 +404,26 @@ def render_answer_html(answer_md: str, store) -> Path:
     return answer_path
 
 
+def parse_record(raw: str) -> dict:
+    """Parse Verify's JSON reply, tolerating a model that wraps it in prose or
+    a ```json fence. Returns {"error": ...} rather than raising: a malformed
+    reply is a failed verification, not a crashed REPL."""
+    start = raw.find("{")
+    if start == -1:
+        return {"error": "Verify did not return a JSON record", "raw": raw}
+    try:
+        record = parse_loose_json(raw[start:])
+    except json.JSONDecodeError:
+        return {"error": "Verify's JSON record could not be parsed", "raw": raw}
+    findings = record.get("findings")
+    if not isinstance(findings, list):
+        return {"error": "Verify's record has no findings list", "raw": raw}
+    record["findings"] = [f for f in findings if isinstance(f, dict)]
+    return record
+
+
 class Operations:
-    """The agent's three high-level capabilities, uniform across entry points."""
+    """The agent's four high-level capabilities, uniform across entry points."""
 
     def __init__(self, prims, client, model: str):
         self.prims = prims
@@ -380,6 +491,23 @@ class Operations:
         if open_browser and answer:
             webbrowser.open(render_answer_html(answer, self.prims.store).as_uri())
         return answer
+
+    def verify(self, page: str) -> dict:
+        """Check one page's claims against the code root (ADR 0018). Read-only:
+        the returned record is applied by a separate deterministic step, never
+        by the model. One page per call so the iteration budget is per-page."""
+        rel = page.replace("\\", "/").strip("/").removeprefix("wiki/")
+        commit = git_head(self.prims.code_dir)
+        raw = self._loop(VERIFY_PROMPT, f"Verify this page: wiki/{rel}",
+                         ["read_file", "list_dir", "grep"])
+        record = parse_record(raw)
+        record["page"], record["commit"] = rel, commit
+        return record
+
+    def verify_all(self) -> list[dict]:
+        """Verify every concept page, one call each — a deterministic loop, not
+        one big call, so no page's exploration can eat another's budget."""
+        return [self.verify(p) for p in okf.concept_pages(self.prims.store)]
 
     def _conformance_problems(self) -> list[str]:
         """Mechanical OKF conformance scan over the wiki, backend-agnostic."""

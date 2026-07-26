@@ -13,6 +13,7 @@ from wikiagent.router import Router
 POLL_INTERVAL = 3.0  # seconds
 PROMPT = "\n> "
 SAVE_PROMPT = "\nSave this answer to the wiki? [y/n]: "
+APPLY_PROMPT = "\nApply these findings to the wiki page(s)? [y/n]: "
 
 # Single-writer (the REPL thread), read by the watcher thread: whichever input()
 # the REPL is currently blocked on, so a watcher report reprints the right one
@@ -47,18 +48,32 @@ def watch(router: Router, sources_dir, stop: threading.Event):
             report_ingest(router, f)
 
 
-def maybe_prompt_save(router: Router) -> None:
-    """After a query_wiki answer, ask y/n to file it (ADR 0014)."""
+def _ask(prompt: str) -> bool:
+    """Ask a y/n question, keeping _current_prompt correct so a watcher report
+    landing mid-question reprints the question, not the main prompt."""
     global _current_prompt
-    if not router.awaiting_save:
-        return
-    _current_prompt = SAVE_PROMPT
+    _current_prompt = prompt
     try:
-        answer = input(SAVE_PROMPT.lstrip("\n")).strip().lower()
+        return input(prompt.lstrip("\n")).strip().lower() in ("y", "yes")
     finally:
         _current_prompt = PROMPT
-    if answer in ("y", "yes"):
+
+
+def maybe_prompt_save(router: Router) -> None:
+    """After a query_wiki answer, ask y/n to file it (ADR 0014)."""
+    if router.awaiting_save and _ask(SAVE_PROMPT):
         print(router.file_last_answer())
+
+
+def maybe_prompt_apply(router: Router) -> None:
+    """After a verification, ask y/n to write the findings onto the pages.
+
+    The gate is here rather than in the Operation because Verify is read-only by
+    construction (ADR 0018) — the model never writes, and this is the one place
+    a human decides its findings become part of the wiki.
+    """
+    if router.pending_records and _ask(APPLY_PROMPT):
+        print(router.apply_pending_records())
 
 
 def main():
@@ -87,6 +102,7 @@ def main():
                 break
             print(router.handle(text))
             maybe_prompt_save(router)
+            maybe_prompt_apply(router)
     except (KeyboardInterrupt, EOFError):
         pass
     stop.set()

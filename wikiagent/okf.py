@@ -73,6 +73,14 @@ def check_pages(pages: dict[str, str]) -> list[str]:
     return problems
 
 
+def concept_pages(store) -> list[str]:
+    """Every page in the bundle that is a concept — i.e. everything except the
+    reserved catalog/history files and the wiki-conventions doc. Sorted, so
+    callers that iterate it (indexing, verify_all) are deterministic."""
+    return sorted(p for p in store.walk()
+                  if p.endswith(".md") and Path(p).name not in CONFORMANCE_EXEMPT)
+
+
 def check_bundle(root: Path) -> list[str]:
     """Conformance problems across a bundle on disk, as 'path: problem' lines."""
     root = Path(root)
@@ -91,6 +99,125 @@ def index_entry(rel: str, text: str) -> str:
     desc = str(fm.get("description") or "").strip()
     line = f"* [{title}](/{rel})"
     return f"{line} - {desc}" if desc else line
+
+
+VERIFICATION_HEADING = "# Verification"
+OUTCOMES = ("confirmed", "drifted", "unreachable", "undetermined")
+# Worst-wins (ADR 0019): one bad finding is never averaged away by good ones.
+_STATUS_RANK = {"active": 0, "unverified": 1, "drift_detected": 2}
+_OUTCOME_STATUS = {
+    "confirmed": "active",
+    "undetermined": "unverified",
+    "drifted": "drift_detected",
+    "unreachable": "drift_detected",
+}
+
+
+# The outcomes that supersede what a page says, and so earn its heading a
+# [DEPRECATED] prefix. `confirmed` and `undetermined` must never be in here: a
+# finding naming its section says which heading it CONCERNS, not that the
+# heading is stale, and marking a still-true section stale would collapse
+# `confirmed` into `drifted` — the conflation ADR 0018's four outcomes exist to
+# prevent, and the one that would deface a page that is right.
+SUPERSEDING = ("drifted", "unreachable")
+
+
+def page_status(findings: list[dict]) -> str:
+    """Roll findings up to one page status, worst-wins (ADR 0019).
+
+    A page with four confirmed findings and one undetermined is `unverified`,
+    not `active`: "mostly checked" is not checked, and an audit tool that
+    rounds in its own favour is the thing this design exists to avoid.
+    `deprecated` is never produced here — that stays a human judgment.
+    """
+    if not findings:
+        return "unverified"
+    return max((_OUTCOME_STATUS.get(f.get("outcome", ""), "unverified")
+                for f in findings), key=lambda s: _STATUS_RANK[s])
+
+
+def render_verification(findings: list[dict], *, commit: str, when: str,
+                        status: str) -> str:
+    """The `# Verification` section body (ADR 0019): one bullet block per
+    finding, each carrying both mandatory citations."""
+    lines = [
+        VERIFICATION_HEADING,
+        "",
+        f"Verified **{when}** against `code/` at commit `{commit}`. "
+        f"Page status: **{status}**.",
+        "",
+    ]
+    for f in findings:
+        lines.append(f"- **{f.get('outcome', 'undetermined')}** — "
+                     f"\"{str(f.get('claim', '')).strip()}\"")
+        supersedes = f.get("outcome") in SUPERSEDING
+        for label, key in (("documented behaviour found at", "found_at"),
+                           ("reachable from", "reachable_from"),
+                           ("what the code does instead", "code_says"),
+                           ("supersedes section" if supersedes
+                            else "concerns section", "section")):
+            value = str(f.get(key, "")).strip()
+            if value:
+                lines.append(f"  - {label}: {value}")
+    return "\n".join(lines) + "\n"
+
+
+def _replace_section(body: str, heading: str, block: str) -> str:
+    """Replace a top-level section (heading → next top-level heading) with
+    `block`, appending it if the heading is absent. Replacing wholesale is what
+    keeps re-verification idempotent — appending would silt the page up with
+    stale reports (ADR 0019)."""
+    lines = body.splitlines()
+    start = next((i for i, ln in enumerate(lines) if ln.strip() == heading), None)
+    if start is None:
+        return body.rstrip("\n") + "\n\n" + block
+    end = next((i for i in range(start + 1, len(lines))
+                if lines[i].startswith("# ")), len(lines))
+    kept = lines[:start] + block.splitlines() + [""] + lines[end:]
+    return "\n".join(kept).rstrip("\n") + "\n"
+
+
+def _mark_deprecated(body: str, sections: set[str]) -> str:
+    """Prefix each named heading with `[DEPRECATED] ` — an exact-match string
+    operation, never a rewrite of the prose underneath it (ADR 0019)."""
+    out = []
+    for line in body.splitlines():
+        text = line.lstrip("#").strip()
+        if line.startswith("#") and text in sections and "[DEPRECATED]" not in line:
+            hashes = line[: len(line) - len(line.lstrip("#"))]
+            line = f"{hashes} [DEPRECATED] {text}"
+        out.append(line)
+    return "\n".join(out)
+
+
+def apply_findings(text: str, findings: list[dict], *, commit: str) -> str:
+    """Write a Verify record onto a page, deterministically (ADR 0018/0019).
+
+    Three string operations and no judgment: set the frontmatter keys, replace
+    the `# Verification` section, prefix superseded headings with [DEPRECATED].
+    Existing prose is never reworded or removed — the superseded claim stays on
+    the page verbatim, which is the whole point of the representation.
+
+    Every other frontmatter key the page already carries is preserved, which is
+    how ADR 0019's `source_docs` provenance survives a re-verify: Ingest writes
+    it once from the source document, and Verify never has to know about it.
+    """
+    fm, body = parse_frontmatter(text)
+    fm = dict(fm) if fm else {"type": "Concept"}
+    status = page_status(findings)
+    when = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    fm["status"] = status
+    fm["verified_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    fm["verified_against"] = commit
+    body = _mark_deprecated(body, {str(f["section"]).strip() for f in findings
+                                   if f.get("outcome") in SUPERSEDING
+                                   and str(f.get("section", "")).strip()})
+    body = _replace_section(
+        body, VERIFICATION_HEADING,
+        render_verification(findings, commit=commit, when=when, status=status))
+    # sort_keys=False keeps the page's original key order; new keys land at the end.
+    header = yaml.safe_dump(fm, sort_keys=False, allow_unicode=True).strip()
+    return f"---\n{header}\n---\n\n{body.lstrip()}"
 
 
 def wrap_frontmatter(body: str, *, type: str, title: str,

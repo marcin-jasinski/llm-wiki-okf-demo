@@ -1,0 +1,287 @@
+"""Verify Operation: the code sandbox root, the finding record, and the
+deterministic apply step (ADR 0018, ADR 0019)."""
+
+import json
+
+import pytest
+
+from conftest import FakeClient, msg, tool_call
+from wikiagent import okf
+from wikiagent.agent import Operations, git_head, parse_record
+from wikiagent.primitives import GREP_MAX_HITS, Primitives, SandboxError
+from wikiagent.store import LocalStore
+
+PAGE = """\
+---
+type: Concept
+title: Payments to Invoicing
+description: How a payment becomes an invoice.
+---
+
+# Invoice creation
+
+Payments calls POST /api/v1/invoices synchronously on capture.
+
+# Capture rules
+
+A capture is refused unless the payment is AUTHORISED.
+"""
+
+FINDINGS = [
+    {"claim": "Payments calls POST /api/v1/invoices synchronously",
+     "outcome": "drifted", "found_at": "code/legacy/InvoiceRestClient.java:19",
+     "reachable_from": "nothing — class is @Deprecated with no call sites",
+     "code_says": "publishes InvoiceRequestedEvent at code/PaymentService.java:59",
+     "section": "Invoice creation"},
+    {"claim": "A capture is refused unless AUTHORISED", "outcome": "confirmed",
+     "found_at": "code/PaymentService.java:47",
+     "reachable_from": "code/PaymentController.java:52"},
+]
+
+
+@pytest.fixture
+def prims(tmp_path):
+    wiki, sources, code = (tmp_path / n for n in ("wiki", "sources", "code"))
+    for d in (wiki, sources, code):
+        d.mkdir()
+    (code / "PaymentService.java").write_text("class PaymentService {}\n", encoding="utf-8")
+    (wiki / "services").mkdir()
+    (wiki / "services" / "payments.md").write_text(PAGE, encoding="utf-8")
+    return Primitives(LocalStore(wiki), sources, code)
+
+
+# --- the code root is real, and read-only --------------------------------
+
+def test_reads_code_root(prims):
+    assert "PaymentService" in prims.read_file("code/PaymentService.java")
+
+
+def test_write_file_cannot_reach_code_root(prims):
+    with pytest.raises(SandboxError):
+        prims.write_file("code/PaymentService.java", "hacked")
+
+
+def test_grep_searches_code_root(prims):
+    hits = prims.grep("PaymentService", root="code")
+    assert hits == ["code/PaymentService.java:1:class PaymentService {}"]
+
+
+def test_code_root_unconfigured_is_a_clear_error(tmp_path):
+    p = Primitives(LocalStore(tmp_path), tmp_path)
+    with pytest.raises(SandboxError, match="CODE_DIR"):
+        p.read_file("code/whatever.java")
+
+
+def test_recursive_list_dir_returns_the_subtree_in_one_call(prims, tmp_path):
+    deep = tmp_path / "code" / "com" / "meridian"
+    deep.mkdir(parents=True)
+    (deep / "Payment.java").write_text("//", encoding="utf-8")
+    assert prims.list_dir("code", recursive=True) == [
+        "PaymentService.java", "com/", "com/meridian/", "com/meridian/Payment.java"]
+
+
+def test_grep_truncation_announces_itself(prims, tmp_path):
+    (tmp_path / "code" / "big.java").write_text("x\n" * (GREP_MAX_HITS + 5), encoding="utf-8")
+    hits = prims.grep("x", root="code")
+    assert len(hits) == GREP_MAX_HITS + 1
+    assert "TRUNCATED" in hits[-1]
+
+
+# --- the finding record ---------------------------------------------------
+
+def test_parse_record_tolerates_prose_and_fences():
+    raw = 'Here you go:\n```json\n{"findings": [{"outcome": "confirmed"}]}\n```'
+    assert parse_record(raw)["findings"] == [{"outcome": "confirmed"}]
+
+
+def test_parse_record_reports_garbage_instead_of_raising():
+    assert "error" in parse_record("I could not do it, sorry.")
+
+
+def test_verify_stamps_page_and_commit(prims):
+    client = FakeClient([msg(content=json.dumps({"findings": FINDINGS, "summary": "ok"}))])
+    ops = Operations(prims, client, model="m")
+    record = ops.verify("wiki/services/payments.md")
+    assert record["page"] == "services/payments.md"
+    assert record["commit"] == "unknown"  # tmp_path is not a git repo
+    assert len(record["findings"]) == 2
+
+
+def test_verify_has_no_write_tool(prims):
+    """Read-only by tool omission, not by asking the model nicely (ADR 0018)."""
+    client = FakeClient([msg(content='{"findings": []}')])
+    Operations(prims, client, model="m").verify("services/payments.md")
+    offered = {t["function"]["name"] for t in client.calls[0]["tools"]}
+    assert "write_file" not in offered and "append_log" not in offered
+
+
+def test_verify_reaches_the_code_root_through_the_tool_loop(prims):
+    """The dispatch seam: grep(root='code') and recursive list_dir must actually
+    reach the code tree when the model asks for them, not just when tests call
+    the primitives directly."""
+    client = FakeClient([
+        msg(tool_calls=[tool_call("list_dir", {"path": "code", "recursive": True})]),
+        msg(tool_calls=[tool_call("grep", {"pattern": "PaymentService", "root": "code"},
+                                  id="call_2")]),
+        msg(content='{"findings": [], "summary": "checked"}'),
+    ])
+    Operations(prims, client, model="m").verify("services/payments.md")
+    tool_results = [m["content"] for m in client.calls[-1]["messages"]
+                    if m.get("role") == "tool"]
+    assert "PaymentService.java" in tool_results[0]
+    assert "code/PaymentService.java:1:" in tool_results[1]
+
+
+def test_verify_all_gives_each_page_its_own_call(prims):
+    (prims.store.root / "services" / "billing.md").write_text(
+        "---\ntype: Concept\n---\n\nx\n", encoding="utf-8")
+    client = FakeClient([msg(content='{"findings": []}'),
+                         msg(content='{"findings": []}')])
+    records = Operations(prims, client, model="m").verify_all()
+    assert [r["page"] for r in records] == ["services/billing.md", "services/payments.md"]
+    assert len(client.calls) == 2
+
+
+# --- status rollup --------------------------------------------------------
+
+@pytest.mark.parametrize("outcomes,expected", [
+    (["confirmed", "confirmed"], "active"),
+    (["confirmed", "drifted"], "drift_detected"),
+    (["confirmed", "unreachable"], "drift_detected"),
+    (["confirmed", "undetermined"], "unverified"),
+    (["undetermined"], "unverified"),
+    ([], "unverified"),
+])
+def test_page_status_is_worst_wins(outcomes, expected):
+    assert okf.page_status([{"outcome": o} for o in outcomes]) == expected
+
+
+def test_verify_never_produces_deprecated():
+    """`deprecated` is a human judgment, never an agent one (ADR 0019)."""
+    every = [{"outcome": o} for o in okf.OUTCOMES]
+    assert okf.page_status(every) != "deprecated"
+
+
+# --- deterministic apply --------------------------------------------------
+
+def test_apply_sets_frontmatter_and_appends_verification():
+    out = okf.apply_findings(PAGE, FINDINGS, commit="3f9a1c2e8b")
+    fm, body = okf.parse_frontmatter(out)
+    assert fm["status"] == "drift_detected"
+    assert fm["verified_against"] == "3f9a1c2e8b"
+    assert fm["title"] == "Payments to Invoicing"  # existing keys survive
+    assert "# Verification" in body
+    assert "code/PaymentService.java:59" in body
+
+
+def test_apply_marks_the_named_section_only():
+    body = okf.apply_findings(PAGE, FINDINGS, commit="abc")
+    assert "# [DEPRECATED] Invoice creation" in body
+    assert "# Capture rules" in body and "[DEPRECATED] Capture rules" not in body
+
+
+def test_apply_does_not_deprecate_a_section_a_confirmed_finding_names():
+    """A `confirmed` finding names the section it CONCERNS, not one it supersedes.
+
+    Marking it [DEPRECATED] would collapse confirmed into drifted (ADR 0018) and
+    stamp a page as stale exactly where it is still true — the demo's control
+    claim, whose whole job is to show the tool doesn't cry wolf.
+    """
+    confirmed = [{**FINDINGS[1], "section": "Capture rules"}]
+    out = okf.apply_findings(PAGE, confirmed, commit="abc")
+    assert "# Capture rules" in out and "[DEPRECATED]" not in out
+    assert "concerns section: Capture rules" in out
+
+
+def test_apply_deprecates_a_section_an_unreachable_finding_names():
+    unreachable = [{**FINDINGS[0], "outcome": "unreachable"}]
+    out = okf.apply_findings(PAGE, unreachable, commit="abc")
+    assert "# [DEPRECATED] Invoice creation" in out
+    assert "supersedes section: Invoice creation" in out
+
+
+def test_apply_never_removes_the_superseded_prose():
+    """The stale claim stays verbatim — a retriever surfacing it undecorated is
+    the contrast the demo is built on (ADR 0019)."""
+    out = okf.apply_findings(PAGE, FINDINGS, commit="abc")
+    assert "Payments calls POST /api/v1/invoices synchronously on capture." in out
+
+
+def test_reapplying_replaces_rather_than_stacks():
+    once = okf.apply_findings(PAGE, FINDINGS, commit="abc")
+    twice = okf.apply_findings(once, FINDINGS, commit="def")
+    assert twice.count("# Verification") == 1
+    assert twice.count("[DEPRECATED] Invoice creation") == 1
+    assert "def" in twice and "abc" not in twice
+
+
+def test_apply_output_is_still_okf_conformant():
+    assert okf.check_page(okf.apply_findings(PAGE, FINDINGS, commit="abc")) == []
+
+
+# --- the human-gated apply seam (Router) ----------------------------------
+
+def _router(prims, responses):
+    from wikiagent.router import Router
+    client = FakeClient(responses)
+    return Router(Operations(prims, client, model="m"), prims, client, model="m")
+
+
+def test_verify_page_queues_findings_without_writing(prims):
+    r = _router(prims, [msg(tool_calls=[tool_call("verify_page",
+                                                  {"page": "services/payments.md"})]),
+                        msg(content=json.dumps({"findings": FINDINGS})),
+                        msg(content="done")])
+    r.handle("verify the payments page")
+    assert [rec["page"] for rec in r.pending_records] == ["services/payments.md"]
+    assert prims.store.read("services/payments.md") == PAGE  # nothing written yet
+
+
+def test_apply_writes_the_page_and_logs_it(prims):
+    r = _router(prims, [])
+    r.pending_records = [{"page": "services/payments.md", "commit": "abc",
+                          "findings": FINDINGS}]
+    assert "1 page(s)" in r.apply_pending_records()
+    page = prims.store.read("services/payments.md")
+    assert "[DEPRECATED] Invoice creation" in page
+    assert "status: drift_detected" in page
+    assert "Verification: services/payments.md" in prims.store.read("log.md")
+    assert r.pending_records == []
+
+
+def test_apply_skips_records_that_failed_to_parse(prims):
+    r = _router(prims, [])
+    r.pending_records = [{"page": "services/payments.md", "commit": "abc",
+                          "error": "no JSON", "findings": []}]
+    assert "skipped" in r.apply_pending_records()
+    assert prims.store.read("services/payments.md") == PAGE
+
+
+def test_apply_with_nothing_pending_is_an_error(prims):
+    assert "error" in _router(prims, []).apply_pending_records()
+
+
+def test_git_head_of_a_non_repo_is_unknown(tmp_path):
+    assert git_head(tmp_path) == "unknown"
+    assert git_head(None) == "unknown"
+
+
+def test_git_head_reads_a_loose_ref(tmp_path):
+    git = tmp_path / ".git" / "refs" / "heads"
+    git.mkdir(parents=True)
+    (git / "main").write_text("3f9a1c2e8b9d4e5f\n", encoding="utf-8")
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    assert git_head(tmp_path) == "3f9a1c2e8b"
+
+
+def test_git_head_searches_upward_from_a_subdirectory(tmp_path):
+    # CODE_DIR normally points at a service or module directory, not the repo
+    # root — a subdirectory is at its repository's commit, so stamping it
+    # "unknown" would leave every finding unattributable
+    git = tmp_path / ".git" / "refs" / "heads"
+    git.mkdir(parents=True)
+    (git / "main").write_text("3f9a1c2e8b9d4e5f\n", encoding="utf-8")
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    module = tmp_path / "services" / "payments"
+    module.mkdir(parents=True)
+    assert git_head(module) == "3f9a1c2e8b"

@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from wikiagent.agent import Operations, ensure_index_entries, render_answer_html
+from wikiagent.agent import (MAX_ITERATIONS, Operations, ensure_index_entries,
+                             render_answer_html)
 from wikiagent.primitives import Primitives
 from wikiagent.store import LocalStore
 
@@ -94,7 +95,7 @@ def test_agents_md_folded_into_system_prompt(wiki):
 
 
 def test_loop_stops_at_max_iterations(wiki):
-    endless = [msg(tool_calls=[tool_call("list_dir", {"path": "wiki"})])] * 50
+    endless = [msg(tool_calls=[tool_call("list_dir", {"path": "wiki"})])] * (MAX_ITERATIONS + 10)
     client = FakeClient(endless)
     result = make_ops(wiki, client).lint()
     assert "iteration limit" in result

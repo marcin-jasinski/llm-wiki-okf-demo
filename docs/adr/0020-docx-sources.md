@@ -1,0 +1,11 @@
+# .docx sources convert to markdown at the primitive layer
+
+Legacy architecture documents are Word files, not markdown, and the legacy-migration demo ingests real `.docx` — not markdown stand-ins, which would quietly assume away the part of the problem everyone actually has. Parsed with `python-docx`: pure Python, no system dependency, no LibreOffice in the prerequisites. `.doc` (the pre-2007 binary format) is not supported and is not planned — it needs a native converter, and the demo's provenance story only requires that the files *came from* a 2019 SVN repo, not that they are in a 2003 format.
+
+**The seam is `read_file`, not a new primitive.** Extension dispatch inside the read-only local read path: the LLM asks for `sources/design.docx` and gets text back. No new tool, no changed tool spec, no prompt that mentions Word. Rejected a separate `read_docx` primitive — it would make format a decision the model has to get right before it can read a file, and every Operation prompt would need to explain when to use which. Rejected converting on ingest into a `.md` sidecar: raw sources are immutable (LLM Wiki spec, enforced by the sandbox), and a converted copy is a second source of truth that drifts from the first.
+
+**`grep` converts through the same helper.** Otherwise a `.docx` — a zip — raises `UnicodeDecodeError`, gets skipped, and the model reasons from a whole-tree scan that silently omitted the documents the run is about. The same class of silent partial view [ADR 0018](0018-verify-operation.md) exists to prevent.
+
+**Fidelity is structural, not visual.** Headings, lists, tables, and bold runs survive; fonts, colours, images, comments and revision marks are dropped. Tables convert cell-for-cell in document order, which is the load-bearing part: a 2019 design doc states its endpoints in a table, and flattening that into prose soup would destroy the exact claims Verify has to check. Document order is preserved by walking the body element — `python-docx` exposes paragraphs and tables as two separate collections, so reading them in turn would lift every table out of the prose that qualifies it.
+
+**The watcher needed no change**: it globs every file under the Raw Sources Directory rather than an extension allow-list, so a `.docx` dropped in is ingested like any other source.

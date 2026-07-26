@@ -1,7 +1,7 @@
 # Grilling: OKF drift & provenance schema
 
 Labels: wayfinder:grilling
-Status: ready-for-human
+Status: closed (2026-07-26)
 Blocked-by: —
 Map: ../MAP.md
 
@@ -28,3 +28,53 @@ mistake a superseded claim for a live one? Record as an ADR (next free: 0018/001
 
 Check it round-trips: the resulting pages must still pass the existing Lint conformance scan
 and render correctly on xWiki (ADRs 0012, 0016, 0017). Use /grilling and /domain-modeling.
+
+**Constraints from [Grilling: Verify Operation design](02-verify-operation-design.md)
+(closed 2026-07-26, [ADR 0018](../../../docs/adr/0018-verify-operation.md)):**
+
+- **The representation must be mechanically applicable.** Verify is read-only; its findings
+  are applied by a deterministic non-LLM step behind a `y/n` prompt. So drift must express
+  itself as frontmatter key changes plus an appended block — something Python can apply
+  without judgment. A schema requiring prose to be rewritten in place cannot be applied and
+  would force ADR 0018 to be reopened.
+- **Four outcomes must render**, not three: `confirmed`, `drifted`, `unreachable`,
+  `undetermined`. `unreachable` (documented thing exists but nothing calls it) is the demo's
+  most interesting state and needs a visibly distinct treatment from `drifted`.
+- **Every finding carries two citations** — "found at `file:line`" and "reachable from
+  `file:line`" (or an explicit no-call-site statement). The page representation has to
+  carry both, since that pair *is* the audit trail.
+- **A commit stamp** read from the code root's git HEAD, or the literal unknown case.
+
+## Comments
+
+**Resolution (2026-07-26)** — recorded as
+[ADR 0019](../../../docs/adr/0019-okf-drift-schema.md). `CONTEXT.md` gained a
+**Verification Section** entry; [ADR 0018](../../../docs/adr/0018-verify-operation.md) amended
+with one extra optional finding field (which section the finding concerns).
+
+- **Drift lives on the concept page**, not a separate report page — the warning belongs next
+  to the claim, and `log.md` already carries run history.
+- **Four frontmatter keys**: `status`, `verified_at`, `verified_against` (commit),
+  `source_docs` (SVN provenance). Legal under OKF §9's unknown-additional-keys rule.
+- **Everything stays flat scalars and lists.** `okf.clean_frontmatter` strips leading
+  indentation from every frontmatter line, so a nested mapping would be silently flattened
+  into invalid YAML. `source_docs` is a list of provenance *strings*, not objects. This is an
+  implementation constraint discovered while resolving, not a style choice — worth knowing
+  before anyone designs richer metadata.
+- **`status` is worst-wins**: `active` (all confirmed) / `drift_detected` (any drifted or
+  unreachable) / `unverified` (none checked, or all undetermined). One bad finding is never
+  masked by good ones.
+- **Verify never sets `deprecated`** — that stays a human judgment. Code evidence cannot see
+  "this is documented for the migration team," and an agent allowed to auto-retire pages will
+  eventually retire something load-bearing.
+- **A `# Verification` section**, replaced wholesale on each re-verify (found by heading,
+  rewritten to end of section) so pages do not accumulate stale reports. One bullet block per
+  finding, carrying both mandatory citations. Bullets not a table: xWiki CommonMark table
+  support is unverified, and long citations wrap badly in cells — ticket 08 can upgrade to a
+  table if the live run shows it renders.
+- **Original prose is never rewritten.** The stale claim stays verbatim under a
+  `[DEPRECATED] `-prefixed heading (a pure string substitution on an exact heading match).
+  Keeping it is the demo's whole contrast: a chunk retriever surfaces that same paragraph
+  undecorated and presents it as current.
+- **A `drift_detected` page keeps its `index.md` entry** — hiding stale pages is
+  drift-concealment in a different costume.

@@ -3,9 +3,15 @@
 Both are gitignored working state: demo/sources/ is what the watcher/Ingest
 consumes, demo/wiki/ is what Ingest generates (local backend only — for xWiki
 use scripts/reset_xwiki.py instead). Run before a demo to discard whatever a
-prior run left behind. Seeding demo/sources/ from the tracked
-demo/sources.baseline/ (the canonical 5 starting documents) is a separate,
-explicit step done when starting the demo — see docs/demo.md.
+prior run left behind. Seeding demo/sources/ is a separate, explicit step done
+when starting the demo, from whichever tracked pack that demo uses:
+demo/sources.baseline/ (the Meridian demo's 5 markdown documents, docs/demo.md)
+or demo/sources.legacy/ (the 2019 .docx pack, docs/demo-legacy.md). Both are
+cleared the same way, so neither scenario needs its own reset script.
+
+Not touched: demo/code/, the synthetic service tree Verify reads. It is tracked
+source, and the legacy demo's re-verify beat deliberately edits it — undo that
+with git, not with this script.
 
 Both directories are cleared in place (contents removed, directory itself
 kept) rather than deleted and recreated — the background watcher holds a

@@ -5,7 +5,20 @@ session, .scratch/repl-ux-fixes), and the y/n auto-file flow after a query.
 from types import SimpleNamespace
 
 import wikiagent.repl as repl
-from wikiagent.repl import PROMPT, SAVE_PROMPT, maybe_prompt_save, report_ingest
+from wikiagent.repl import (
+    PROMPT,
+    SAVE_PROMPT,
+    maybe_prompt_save,
+    new_files,
+    report_ingest,
+)
+
+
+def test_watcher_picks_up_docx(tmp_path):
+    # the watcher globs every file, not a markdown allow-list — a legacy .docx
+    # dropped in must trigger an ingest like any other source (ADR 0020)
+    (tmp_path / "design.docx").write_bytes(b"PK\x03\x04")
+    assert new_files(tmp_path, set()) == ["design.docx"]
 
 
 def test_report_ingest_reprints_prompt(capsys):

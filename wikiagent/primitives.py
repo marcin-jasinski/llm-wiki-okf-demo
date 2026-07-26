@@ -1,9 +1,11 @@
 """The six sandboxed file primitives — the LLM's uniform tool surface (ADR 0011).
 
-Virtual paths route to two trees: "wiki/..." goes through the Wiki Store
-(pluggable), "sources/..." reads the local Raw Sources Directory. Writes
-are only ever allowed under wiki/ — the sandbox rule from the README,
-enforced here rather than by convention.
+Virtual paths route to three trees: "wiki/..." goes through the Wiki Store
+(pluggable), "sources/..." reads the local Raw Sources Directory, and
+"code/..." reads the local Code Root that Verify checks the wiki against
+(ADR 0018). Writes are only ever allowed under wiki/ — the sandbox rule from
+the README, enforced here rather than by convention, which is what makes both
+sources/ and code/ read-only.
 """
 
 import re
@@ -12,11 +14,21 @@ from pathlib import Path
 
 import httpx
 
+from wikiagent.docx_reader import UNREADABLE, docx_to_markdown
 from wikiagent.okf import LINK_RE, clean_frontmatter
 
 
 class SandboxError(Exception):
     pass
+
+ROOTS = ("wiki", "sources", "code")
+READ_ONLY_ROOTS = ("sources", "code")
+
+# grep returns every matching line, so one lazy pattern against a real source
+# tree can dump the whole thing into the context window. Cap it, and always say
+# so — silent truncation would let the model reason from a partial view it
+# believes is complete (the failure ADR 0018 exists to prevent, in miniature).
+GREP_MAX_HITS = 200
 
 
 def _split(path: str) -> tuple[str, str]:
@@ -24,23 +36,44 @@ def _split(path: str) -> tuple[str, str]:
     path = path.replace("\\", "/").strip("/")
     parts = path.split("/")
     root, rel_parts = parts[0], parts[1:]
-    if root not in ("wiki", "sources"):
-        raise SandboxError(f"path must start with wiki/ or sources/: {path}")
+    if root not in ROOTS:
+        raise SandboxError(
+            f"path must start with {', '.join(r + '/' for r in ROOTS)}: {path}")
     if any(p in ("..", "") for p in rel_parts) or ":" in path:
         raise SandboxError(f"illegal path: {path}")
     return root, "/".join(rel_parts)
 
 
 class Primitives:
-    def __init__(self, store, sources_dir: Path):
+    def __init__(self, store, sources_dir: Path, code_dir: Path | None = None):
         self.store = store
         self.sources_dir = Path(sources_dir).resolve()
+        self.code_dir = Path(code_dir).resolve() if code_dir else None
+
+    def _local_dir(self, root: str) -> Path:
+        """The on-disk directory behind a read-only root."""
+        if root == "code":
+            if self.code_dir is None:
+                raise SandboxError(
+                    "code/ is not configured — set CODE_DIR in .env to the source "
+                    "checkout Verify should read")
+            return self.code_dir
+        return self.sources_dir
+
+    @staticmethod
+    def _read_local(path: Path) -> str:
+        """Read a file under a read-only root as text, converting the formats
+        the agent can't read raw (ADR 0020). One helper, so read_file and grep
+        can never disagree about what a source file says."""
+        if path.suffix.lower() == ".docx":
+            return docx_to_markdown(path)
+        return path.read_text(encoding="utf-8")
 
     def read_file(self, path: str) -> str:
         root, rel = _split(path)
         if root == "wiki":
             return self.store.read(rel)
-        return (self.sources_dir / rel).read_text(encoding="utf-8")
+        return self._read_local(self._local_dir(root) / rel)
 
     def write_file(self, path: str, content: str) -> str:
         root, rel = _split(path)
@@ -88,11 +121,23 @@ class Primitives:
         self.store.write("log.md", new_content)
         return f"appended to wiki/log.md: {entry}"
 
-    def list_dir(self, path: str) -> list[str]:
+    def list_dir(self, path: str, recursive: bool = False) -> list[str]:
+        """List a directory. `recursive` returns the whole subtree in one call —
+        without it, a deep tree costs one call per directory level, and a Java
+        source tree can exhaust the agent's whole iteration budget on directory
+        walking alone before it reads a single file (measured: 41 calls against
+        a 40-iteration ceiling).
+        """
         root, rel = _split(path)
         if root == "wiki":
-            return self.store.list(rel)
-        base = self.sources_dir / rel
+            if not recursive:
+                return self.store.list(rel)
+            prefix = f"{rel}/" if rel else ""
+            return sorted(p for p in self.store.walk() if p.startswith(prefix))
+        base = self._local_dir(root) / rel
+        if recursive:
+            return sorted(p.relative_to(base).as_posix() + ("/" if p.is_dir() else "")
+                          for p in base.rglob("*"))
         return sorted(c.name + "/" if c.is_dir() else c.name for c in base.iterdir())
 
     def grep(self, pattern: str, root: str = "wiki") -> list[str]:
@@ -100,23 +145,31 @@ class Primitives:
         rx = re.compile(pattern)
         if root == "wiki":
             files = [(f"wiki/{p}", lambda p=p: self.store.read(p)) for p in self.store.walk()]
-        elif root == "sources":
+        elif root in READ_ONLY_ROOTS:
+            base = self._local_dir(root)
             files = [
-                (f"sources/{p.relative_to(self.sources_dir).as_posix()}",
-                 lambda p=p: p.read_text(encoding="utf-8"))
-                for p in sorted(self.sources_dir.rglob("*")) if p.is_file()
+                (f"{root}/{p.relative_to(base).as_posix()}",
+                 lambda p=p: self._read_local(p))
+                for p in sorted(base.rglob("*")) if p.is_file()
             ]
         else:
-            raise SandboxError(f"grep root must be wiki or sources: {root}")
+            raise SandboxError(f"grep root must be one of {ROOTS}: {root}")
         hits = []
         for name, load in files:
             try:
                 text = load()
-            except UnicodeDecodeError:
+            except UNREADABLE:
                 continue
             for i, line in enumerate(text.splitlines(), 1):
                 if rx.search(line):
                     hits.append(f"{name}:{i}:{line}")
+        if len(hits) > GREP_MAX_HITS:
+            # ponytail: scans everything then truncates, rather than stopping early —
+            # the extra work is a local regex pass and the honest count is worth it.
+            # Stop early if a tree ever gets big enough for the scan itself to hurt.
+            return hits[:GREP_MAX_HITS] + [
+                f"... {len(hits) - GREP_MAX_HITS} more hits not shown — narrow your "
+                "pattern; this list is TRUNCATED and not a complete view"]
         return hits
 
     def fetch_url(self, url: str) -> str:

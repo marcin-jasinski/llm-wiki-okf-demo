@@ -1,9 +1,11 @@
 """MCP server for external hosts (Claude Desktop, Claude Code, …).
 
-Exposes exactly the three Operations and never the file primitives
+Exposes exactly the four Operations and never the file primitives
 (ADR 0005) — every entry point runs the same configured LLM backend.
 Run: `uv run mcp_server.py` (stdio).
 """
+
+import json
 
 from mcp.server.fastmcp import FastMCP
 
@@ -29,6 +31,18 @@ def make_server() -> FastMCP:
     def lint_wiki() -> str:
         """Self-heal structural wiki issues (orphans, missing links, bad frontmatter)."""
         return ops.lint()
+
+    @mcp.tool()
+    def verify_page(page: str) -> str:
+        """Check one wiki page's claims against the code root; returns the JSON
+        finding record. Read-only — applying findings is a separate human-gated
+        step in the REPL, so an MCP host gets the audit, never the write."""
+        return json.dumps(ops.verify(page), indent=2)
+
+    @mcp.tool()
+    def verify_wiki() -> str:
+        """Check every wiki page's claims against the code root (read-only)."""
+        return json.dumps(ops.verify_all(), indent=2)
 
     return mcp
 
