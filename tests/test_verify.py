@@ -90,12 +90,30 @@ def test_grep_truncation_announces_itself(prims, tmp_path):
 # --- the finding record ---------------------------------------------------
 
 def test_parse_record_tolerates_prose_and_fences():
-    raw = 'Here you go:\n```json\n{"findings": [{"outcome": "confirmed"}]}\n```'
-    assert parse_record(raw)["findings"] == [{"outcome": "confirmed"}]
+    raw = ('Here you go:\n```json\n{"findings": [{"outcome": "confirmed", '
+           '"found_at": "code/x.py:1", "reachable_from": "code/y.py:2"}]}\n```')
+    assert parse_record(raw)["findings"] == [
+        {"outcome": "confirmed", "found_at": "code/x.py:1", "reachable_from": "code/y.py:2"}]
 
 
 def test_parse_record_reports_garbage_instead_of_raising():
     assert "error" in parse_record("I could not do it, sorry.")
+
+
+@pytest.mark.parametrize("outcome", ["confirmed", "drifted", "unreachable"])
+def test_parse_record_downgrades_uncited_claims_to_undetermined(outcome):
+    """Reachability is enforced by the schema, not the prompt (ADR 0018): a
+    finding that asserts confirmed/drifted/unreachable without both citations
+    is not trustworthy and must not be believed as-is."""
+    raw = json.dumps({"findings": [{"outcome": outcome, "claim": "x"}]})
+    assert parse_record(raw)["findings"][0]["outcome"] == "undetermined"
+
+
+def test_parse_record_keeps_a_fully_cited_outcome():
+    raw = json.dumps({"findings": [
+        {"outcome": "unreachable", "found_at": "code/x.py:1",
+         "reachable_from": "nothing — dead code"}]})
+    assert parse_record(raw)["findings"][0]["outcome"] == "unreachable"
 
 
 def test_verify_stamps_page_and_commit(prims):
@@ -235,6 +253,26 @@ def test_verify_page_queues_findings_without_writing(prims):
     r.handle("verify the payments page")
     assert [rec["page"] for rec in r.pending_records] == ["services/payments.md"]
     assert prims.store.read("services/payments.md") == PAGE  # nothing written yet
+
+
+def test_two_verify_page_calls_in_one_turn_both_stay_pending(prims):
+    """A turn asking to verify two pages calls verify_page twice; the second
+    call must not clobber the first's queued findings before the apply step
+    sees them."""
+    (prims.store.root / "services" / "billing.md").write_text(
+        "---\ntype: Concept\n---\n\nx\n", encoding="utf-8")
+    r = _router(prims, [
+        msg(tool_calls=[tool_call("verify_page", {"page": "services/payments.md"},
+                                  id="call_1"),
+                        tool_call("verify_page", {"page": "services/billing.md"},
+                                  id="call_2")]),
+        msg(content=json.dumps({"findings": FINDINGS})),
+        msg(content=json.dumps({"findings": []})),
+        msg(content="done"),
+    ])
+    r.handle("verify the payments and billing pages")
+    assert [rec["page"] for rec in r.pending_records] == [
+        "services/payments.md", "services/billing.md"]
 
 
 def test_apply_writes_the_page_and_logs_it(prims):

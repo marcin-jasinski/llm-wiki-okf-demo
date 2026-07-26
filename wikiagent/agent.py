@@ -425,6 +425,24 @@ def render_answer_html(answer_md: str, store) -> Path:
     return answer_path
 
 
+# Outcomes that assert something about the code, and so must carry both
+# citations to be believed (ADR 0018: reachability is enforced by the output
+# schema, not the prompt). `undetermined` makes no such assertion.
+_CITED_OUTCOMES = {"confirmed", "drifted", "unreachable"}
+
+
+def _enforce_citations(f: dict) -> dict:
+    """Downgrade a finding to `undetermined` if it claims an outcome that
+    requires citations but is missing found_at or reachable_from. A wrong
+    `confirmed` is worse than an honest `undetermined` — the prompt asks the
+    model for both fields, but only the schema can make them mandatory."""
+    if f.get("outcome") in _CITED_OUTCOMES and not (
+        str(f.get("found_at", "")).strip() and str(f.get("reachable_from", "")).strip()
+    ):
+        return {**f, "outcome": "undetermined"}
+    return f
+
+
 def parse_record(raw: str) -> dict:
     """Parse Verify's JSON reply, tolerating a model that wraps it in prose or
     a ```json fence. Returns {"error": ...} rather than raising: a malformed
@@ -439,7 +457,7 @@ def parse_record(raw: str) -> dict:
     findings = record.get("findings")
     if not isinstance(findings, list):
         return {"error": "Verify's record has no findings list", "raw": raw}
-    record["findings"] = [f for f in findings if isinstance(f, dict)]
+    record["findings"] = [_enforce_citations(f) for f in findings if isinstance(f, dict)]
     return record
 
 

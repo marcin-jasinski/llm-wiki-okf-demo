@@ -205,9 +205,10 @@ def apply_findings(text: str, findings: list[dict], *, commit: str) -> str:
     fm, body = parse_frontmatter(text)
     fm = dict(fm) if fm else {"type": "Concept"}
     status = page_status(findings)
-    when = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    now = datetime.now(timezone.utc)
+    when = now.strftime("%Y-%m-%d")
     fm["status"] = status
-    fm["verified_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    fm["verified_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     fm["verified_against"] = commit
     body = _mark_deprecated(body, {str(f["section"]).strip() for f in findings
                                    if f.get("outcome") in SUPERSEDING

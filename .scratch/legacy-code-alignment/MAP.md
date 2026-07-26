@@ -106,6 +106,13 @@ end-to-end run against the running xWiki**, plus tests covering the new Verify p
   documents — both call sites now share one helper. Tables convert in document order (python-docx
   exposes paragraphs and tables as separate collections). Watcher needed no change. Recorded as
   [ADR 0020](../../docs/adr/0020-docx-sources.md).
+- [Fix: SVN migration REPL](../../wikiagent/agent.py) — found while attempting the ticket 08
+  live run, not scoped by any ticket. Two bugs in the shared Ingest/Router path (also used by
+  the Meridian demo): (1) `run_tool_loop`'s `required_tool` nudge — a weak model narrating
+  "I will now write the page..." with no tool call used to read as a finished Ingest; it now
+  gets told to call the tool instead of ending early. (2) `Router.watcher_notes` /
+  `note_watcher_ingest` — the router had no memory of watcher-triggered ingests (they bypass
+  `handle()`), so a status question like "did that finish?" read as a request to re-ingest.
 - [Task: author the demo corpus](issues/06-author-demo-corpus.md) — **built.** `demo/code/`
   (prototype tree verbatim — the contract's `file:line` citations still hold) with an aggregator
   pom; `mvn -q compile` passes on Maven 3.9.16 / JDK 25. `demo/sources.legacy/`: two tracked

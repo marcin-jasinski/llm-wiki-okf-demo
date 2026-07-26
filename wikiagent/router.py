@@ -174,7 +174,10 @@ class Router:
             with self.lock:
                 records = ([self.ops.verify(args["page"])] if name == "verify_page"
                            else self.ops.verify_all())
-            self.pending_records = records
+            # Accumulate rather than overwrite: a turn can call verify_page more
+            # than once (one page at a time), and each call's findings must
+            # still be there for the apply step, not just the last one's.
+            self.pending_records += records
             lines = [summarize(r) for r in records]
             summaries = [r.get("summary") for r in records if r.get("summary")]
             return "\n".join(lines + summaries)
