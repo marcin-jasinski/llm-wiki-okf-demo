@@ -85,7 +85,9 @@ TOOL_SPECS = {
     "read_file": tool_spec(
         "read_file",
         "Read a file. Paths start with wiki/ (the wiki), sources/ (read-only raw "
-        "sources) or code/ (read-only source checkout).",
+        "sources) or code/ (read-only source checkout). Always returns plain text: "
+        "binary formats (e.g. .docx) are converted automatically. Never refuse a "
+        "file based on its extension — always call this tool first.",
         {"path": STR},
         ["path"],
     ),
