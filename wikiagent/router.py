@@ -9,7 +9,8 @@ import re
 import threading
 
 from wikiagent import okf
-from wikiagent.agent import tool_spec, STR, run_tool_loop, ensure_index_entries
+from wikiagent.agent import (tool_spec, STR, run_tool_loop, ensure_index_entries,
+                             refresh_index_badges, refresh_stored_links)
 from wikiagent.okf import wrap_frontmatter
 from wikiagent.primitives import SandboxError
 
@@ -71,6 +72,13 @@ class Router:
         self.awaiting_save = False  # a fresh query_wiki answer is offerable to file (ADR 0014)
         # verifications awaiting the apply y/n (ADR 0018)
         self.pending_records: list[dict] = []
+        # supersessions Ingest proposed, awaiting the apply y/n (ADR 0022).
+        # Unlike pending_records, NOT reset at the top of every handle() turn:
+        # ingest_source can also run from the watcher thread, outside handle()
+        # entirely, and a start-of-turn reset would silently drop a background
+        # ingest's proposal before the human ever saw a prompt for it. It only
+        # ever clears when actually applied.
+        self.pending_supersessions: list[dict] = []
         self.messages = [{"role": "system", "content": ROUTER_PROMPT}]
         # Background ingests the watcher thread reported since the last turn,
         # queued here rather than appended straight to self.messages: messages
@@ -101,7 +109,11 @@ class Router:
     def run_ingest(self, source: str) -> str:
         """Ingest under the shared lock — used by both the Router and the watcher."""
         with self.lock:
-            return self.ops.ingest(source)
+            report = self.ops.ingest(source)
+            # Hand off this run's proposals to the Router (ADR 0022), the same
+            # queued-for-confirmation shape verify_page/verify_wiki already use.
+            self.pending_supersessions += self.ops.pending_supersessions
+            return report
 
     def file_last_answer(self) -> str:
         """Deterministically file the last query answer (ADR 0006, amended by ADR 0014).
@@ -111,6 +123,8 @@ class Router:
         """
         if not self.last_answer:
             return "error: no query answer to file — run a query first"
+        self.prims.reset_writes()  # ticket 14: clear any pollution from an earlier,
+        # unrelated flow before ensure_index_entries's own append_log call below.
         path = f"wiki/query-answers/{_slugify(self.last_question or 'answer')}.md"
         page = wrap_frontmatter(self.last_answer, type="Query Answer",
                                 title=(self.last_question or "Query answer").strip())
@@ -118,8 +132,13 @@ class Router:
             self.prims.write_file(path, page)
         except SandboxError as e:
             return f"error: {e}"
-        ensure_index_entries(self.prims.store)  # keep the filed answer out of orphan-hood
+        ensure_index_entries(self.prims)  # keep the filed answer out of orphan-hood
+        refresh_stored_links(self.prims.store)  # the answer's citations are targets now
         self.awaiting_save = False
+        # This flow files no log entry of its own — don't leave the filed page's
+        # write sitting in the accumulator for some later, unrelated append_log
+        # call to misreport as its own (ticket 14).
+        self.prims.reset_writes()
         return f"filed the answer at {path}"
 
     def apply_pending_records(self) -> str:
@@ -132,6 +151,9 @@ class Router:
         if not self.pending_records:
             return "error: nothing to apply — run a verification first"
         applied, skipped = [], []
+        self.prims.reset_writes()  # ticket 14: fresh per apply, not per record —
+        # each record's own append_log call below still only sees that record's
+        # writes, because append_log consumes (clears) the accumulator it reads.
         with self.lock:
             for record in self.pending_records:
                 if record.get("error") or not record.get("findings"):
@@ -143,10 +165,14 @@ class Router:
                     self.prims.write_file(
                         f"wiki/{rel}",
                         okf.apply_findings(page, record["findings"],
-                                           commit=record["commit"]))
+                                           commit=record["commit"],
+                                           code_dir=self.prims.code_dir))
                 except (SandboxError, FileNotFoundError, OSError) as e:
                     skipped.append(f"{rel} ({e})")
                     continue
+                # A re-verify can flip active <-> drift_detected: keep the
+                # catalog badge honest, not just the page itself (ADR 0023 part B).
+                refresh_index_badges(self.prims, [rel])
                 # Same line the REPL just showed: log.md keeps the run-by-run
                 # history (ADR 0019), and a status with no tally behind it makes
                 # the history unreadable without reopening every page.
@@ -154,6 +180,48 @@ class Router:
                 applied.append(rel)
         self.pending_records = []
         msg = f"applied verification to {len(applied)} page(s): {', '.join(applied)}" \
+            if applied else "applied nothing"
+        return msg + (f"; skipped {', '.join(skipped)}" if skipped else "")
+
+    def apply_pending_supersessions(self) -> str:
+        """Write the pending supersession records onto their pages (ADR 0022).
+
+        Deterministic and human-gated, exactly like apply_pending_records: the
+        model decided WHICH page/section is superseded by WHICH new page, but
+        not a single byte of how that lands — `okf.apply_supersession` and
+        `okf.mark_supersedes` do the actual edit. Unlike a re-verify, this
+        never touches `status` or the catalog badge — orthogonal fact (ADR 0022).
+        """
+        if not self.pending_supersessions:
+            return "error: nothing to apply — no supersession was proposed"
+        applied, skipped = [], []
+        self.prims.reset_writes()  # ticket 14: fresh per apply, not per record —
+        # each record's own append_log call below still only sees that record's
+        # writes, because append_log consumes (clears) the accumulator it reads.
+        with self.lock:
+            for sup in self.pending_supersessions:
+                old_rel = str(sup.get("old_page", "")).replace("\\", "/").strip("/") \
+                    .removeprefix("wiki/")
+                new_rel = str(sup.get("new_page", "")).replace("\\", "/").strip("/") \
+                    .removeprefix("wiki/")
+                section = str(sup.get("section", ""))
+                try:
+                    old_text = self.prims.store.read(old_rel)
+                    new_text = self.prims.store.read(new_rel)
+                    self.prims.write_file(
+                        f"wiki/{old_rel}",
+                        okf.apply_supersession(old_text, section, new_page=new_rel))
+                    self.prims.write_file(
+                        f"wiki/{new_rel}",
+                        okf.mark_supersedes(new_text, old_page=old_rel))
+                except (SandboxError, FileNotFoundError, OSError) as e:
+                    skipped.append(f"{old_rel} ({e})")
+                    continue
+                self.prims.append_log(
+                    f"Supersession: {old_rel} section {section!r} superseded by {new_rel}")
+                applied.append(old_rel)
+        self.pending_supersessions = []
+        msg = f"applied supersession to {len(applied)} page(s): {', '.join(applied)}" \
             if applied else "applied nothing"
         return msg + (f"; skipped {', '.join(skipped)}" if skipped else "")
 

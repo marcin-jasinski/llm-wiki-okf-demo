@@ -122,6 +122,18 @@ TOOL_SPECS = {
         {"message": STR},
         ["message"],
     ),
+    "record_supersession": tool_spec(
+        "record_supersession",
+        "Record that a section of an EXISTING, already-published page is corrected "
+        "by the page you are writing from the current source. Never edit the old "
+        "page's content yourself for this — this tool does it deterministically: "
+        "prefixes the named heading [SUPERSEDED] and links the two pages both ways. "
+        "Queued for human confirmation, not applied immediately. old_page/new_page "
+        "are bundle-relative paths (e.g. 'services/payments-design.md'); section is "
+        "the exact heading text being corrected.",
+        {"old_page": STR, "section": STR, "new_page": STR},
+        ["old_page", "section", "new_page"],
+    ),
 }
 
 OKF_CONVENTIONS = """\
@@ -158,6 +170,11 @@ older documents often carry a revision block), record it on every concept page y
 it, as a frontmatter `source_docs:` list of one string per source, e.g. \
 `- "svn://host/arch/design.doc@r4821 — J. Kowalski, 2019-03-14"`. It is the audit trail back \
 to where a claim came from, so keep it verbatim; a flat list of strings, never nested.
+If the source CORRECTS a claim an existing page already makes (a newer document overriding an \
+older one), call record_supersession(old_page, section, new_page) — never edit the old page's \
+content yourself. old_page/section identify the existing page and its exact heading being \
+corrected; new_page is the page you write from this source. This only queues the correction for \
+human confirmation; it does not touch either page immediately.
 5. Update wiki/index.md and call append_log with a one-line summary.
 Finish with a short plain-text report of what you created and updated."""
 
@@ -170,7 +187,12 @@ Pages carry a frontmatter `status:` and may have a `# Verification` section. If 
 answer from is `drift_detected`, or the claim you are relying on sits under a heading marked \
 [DEPRECATED], say so and give the verified position instead — never repeat a superseded \
 claim as if it were current. Pass through the `path:line` code citations a Verification \
-section gives you; they are the evidence for the answer."""
+section gives you; they are the evidence for the answer.
+A page may also carry a frontmatter `superseded_by:` (or a heading marked [SUPERSEDED]) — an \
+independent, human-authored correction, distinct from Verify's `status`. If a page or section \
+you would answer from is superseded, follow the `superseded_by` link, read that page too, and \
+answer from it instead — name both the old and the new page. A page carrying `supersedes:` is \
+itself the correction; say so and cite the page it corrects."""
 
 LINT_PROMPT = """\
 Operation: Lint. Fix STRUCTURAL issues only, and ONLY BY ADDING — never remove or \
@@ -351,7 +373,7 @@ def git_head(code_dir) -> str:
         return "unknown"
 
 
-def ensure_index_entries(store) -> list[str]:
+def ensure_index_entries(prims) -> list[str]:
     """Deterministically guarantee every concept page is linked from index.md.
 
     The LLM is *asked* to keep index.md current on ingest, but that's a judgment
@@ -362,6 +384,7 @@ def ensure_index_entries(store) -> list[str]:
     after any Operation. Returns the paths it added. Used by Ingest, Lint, and
     the answer-filing step so all three routes leave the catalog complete.
     """
+    store = prims.store
     try:
         index = store.read("index.md")
     except (FileNotFoundError, OSError):
@@ -377,8 +400,98 @@ def ensure_index_entries(store) -> list[str]:
         # ponytail: appends missed entries as a flat list at the end, not slotted
         # into the LLM's sections. It's a backstop for presence, not curation —
         # Lint/Ingest still organize nicely; this only catches what they dropped.
-        store.write("index.md", index.rstrip("\n") + "\n" + "\n".join(new_lines) + "\n")
+        prims.write_file("wiki/index.md",
+                         index.rstrip("\n") + "\n" + "\n".join(new_lines) + "\n")
+        # Derived, not narrated (ticket 14): this write has no model sentence to
+        # trust, so it logs its own deterministic summary straight away.
+        prims.append_log(f"Index: added missing catalog entries for {', '.join(added)}")
     return added
+
+
+_INDEX_BULLET_RE = re.compile(r"^\* (?:[^\s\[]+ )?\[")
+
+
+def refresh_index_badges(prims, rels: list[str]) -> list[str]:
+    """Rewrite just the catalog badge on each of `rels`' existing index.md
+    line, in place — never its position, title, or description text (ADR 0023
+    part B). `ensure_index_entries` only ever appends a page's first entry;
+    this is the sibling that keeps an already-catalogued page's badge honest
+    after its `status` changes (e.g. a re-verify flips active -> drift_detected).
+    Returns the rels whose line was actually found and refreshed.
+    """
+    store = prims.store
+    try:
+        index = store.read("index.md")
+    except (FileNotFoundError, OSError):
+        return []
+    lines = index.splitlines()
+    targets = set(rels)
+    refreshed = []
+    for i, line in enumerate(lines):
+        if not _INDEX_BULLET_RE.match(line):
+            continue
+        hit = set(okf.LINK_RE.findall(line)) & targets
+        if not hit:
+            continue
+        rel = next(iter(hit))
+        fm, _ = okf.parse_frontmatter(store.read(rel))
+        badge = okf.STATUS_BADGE.get(str((fm or {}).get("status") or ""))
+        prefix = f"* {badge} [" if badge else "* ["
+        lines[i] = _INDEX_BULLET_RE.sub(prefix, line, count=1)
+        refreshed.append(rel)
+        targets.discard(rel)
+    if refreshed:
+        prims.write_file("wiki/index.md", "\n".join(lines) + "\n")
+    return refreshed
+
+
+def refresh_stored_links(store) -> list[str]:
+    """Re-store every page so its cross-links match what the wiki holds NOW,
+    and report the ones pointing nowhere (ADR 0021).
+
+    Link rewriting happens at write time, so a stored link is frozen at the
+    moment the page was written, and both directions go wrong on their own:
+
+    - a link to a page written LATER in the same Ingest was a dead target when
+      it was stored, and nothing ever revisits it — so the cross-links an Ingest
+      is explicitly asked to write "both ways" would stay inert forever;
+    - a catalog entry for a page that was never written keeps its promoted live
+      URL forever, because the entry only changes when index.md is rewritten.
+
+    One read+write per page after the Operation settles both. The store's read
+    reverses its own rewriting, so a page whose links are already correct
+    round-trips byte-for-byte and this is a no-op on content.
+
+    Returns the link targets no page in the bundle provides. These are NOT
+    removed: OKF §5.3 allows a forward-reference, and a model that narrated a
+    page it never wrote leaves one that a human should judge. But an
+    unresolvable link is invisible once rendered — it looks like any other link
+    until someone clicks it — so the Operation says out loud that it is there.
+    """
+    known = set(store.walk())
+    # AGENTS.md is the read-only conventions doc, and its prose carries example
+    # links that are illustrations, not real cross-links.
+    pages = [p for p in known if p.endswith(".md") and Path(p).name != "AGENTS.md"]
+    dangling: set[str] = set()
+    for rel in sorted(pages):
+        text = store.read(rel)
+        dangling |= {h for h in okf.LINK_RE.findall(text)
+                     if "://" not in h and h not in known}
+        # ponytail: rewrites every page unconditionally rather than diffing the
+        # wire form first — single-digit page counts, and one walk() is ~30% of
+        # a write against a real xWiki. Diff before writing if a real bundle
+        # makes this slow, or if page-version churn ever matters.
+        store.write(rel, text)
+    return sorted(dangling)
+
+
+def _dangling_note(dangling: list[str]) -> str:
+    """The operator-facing line for `refresh_stored_links`' report."""
+    if not dangling:
+        return ""
+    return ("\n\n[links] these cross-links point at pages that do not exist — a "
+            "reader clicking one gets nothing. Write the page or drop the link: "
+            + ", ".join(dangling))
 
 
 def _rewrite_links(text: str, store, known: set[str], mirror_dir: Path) -> str:
@@ -393,7 +506,7 @@ def _rewrite_links(text: str, store, known: set[str], mirror_dir: Path) -> str:
         if rel not in known:
             return m.group(0)
         url = store.page_url(rel) or (mirror_dir / (rel[:-3] + ".html")).as_uri()
-        return f"]({url})"
+        return f"]({url}"  # no ')': LINK_RE stops before it, and any #fragment
     return okf.LINK_RE.sub(repl, text)
 
 
@@ -468,6 +581,12 @@ class Operations:
         self.prims = prims
         self.client = client
         self.model = model
+        # Supersession calls Ingest proposes this run, queued for human
+        # confirmation, never applied by the model itself (ADR 0022). Reset at
+        # the start of every ingest() call — Router merges it into its own
+        # pending_supersessions right after, the same handoff Verify's findings
+        # already make into pending_records.
+        self.pending_supersessions: list[dict] = []
 
     def _system_prompt(self, operation_prompt: str) -> str:
         parts = [
@@ -496,6 +615,18 @@ class Operations:
         except Exception as e:
             return f"error: {type(e).__name__}: {e}"
 
+    def _ingest_dispatch(self, name: str, args: dict) -> str:
+        """Ingest's write is normal write_file, plus one structured tool that
+        is never a Primitives method: record_supersession queues the edit to
+        an existing page instead of performing it (ADR 0022) — the model
+        decides WHAT is superseded, never how the old page's text changes."""
+        if name == "record_supersession":
+            self.pending_supersessions.append(dict(args))
+            return (f"queued: {args.get('old_page')} section {args.get('section')!r} "
+                    f"marked superseded by {args.get('new_page')} — pending human "
+                    "confirmation, not yet applied")
+        return self._dispatch(name, args)
+
     def _loop(self, operation_prompt: str, user_msg: str, tool_names: list[str],
               dispatch=None, required_tool: str | None = None) -> str:
         messages = [
@@ -513,18 +644,26 @@ class Operations:
 
     def ingest(self, source: str) -> str:
         """Integrate a sources/ file or a URL into the wiki."""
+        # Fresh accumulator for this Operation's own append_log entries (ticket 14):
+        # a write left over from an unrelated earlier flow must never get credited
+        # to this ingest's "wrote: ..." line.
+        self.prims.reset_writes()
+        self.pending_supersessions = []
         report = self._loop(
             INGEST_PROMPT,
             f"Ingest this source: {source}",
-            ["read_file", "write_file", "list_dir", "grep", "fetch_url", "append_log"],
+            ["read_file", "write_file", "list_dir", "grep", "fetch_url", "append_log",
+             "record_supersession"],
+            dispatch=self._ingest_dispatch,
             required_tool="write_file",
         )
         # Backstop the LLM's index update: guarantee every new page is cataloged
         # even if the ingest forgot to (or its index write was rejected).
-        added = ensure_index_entries(self.prims.store)
+        added = ensure_index_entries(self.prims)
         if added:
             report += "\n\n[index] added missing catalog entries: " + ", ".join(added)
-        return report
+        # Pages written mid-run are link targets now; say so if any link isn't.
+        return report + _dangling_note(refresh_stored_links(self.prims.store))
 
     def query(self, question: str, open_browser: bool = True) -> str:
         """Answer a question from the wiki. Read-only (ADR 0006)."""
@@ -587,7 +726,8 @@ class Operations:
 
     def lint(self) -> str:
         """Self-heal structural issues (ADR 0007)."""
-        added = ensure_index_entries(self.prims.store)  # deterministic: everything indexed
+        self.prims.reset_writes()  # ticket 14: this Operation's own write accumulator
+        added = ensure_index_entries(self.prims)  # deterministic: everything indexed
         user_msg = "Lint the wiki now."
         if added:
             user_msg += (
@@ -600,8 +740,10 @@ class Operations:
                 "\n\nA mechanical conformance scan already found these "
                 "non-conformant pages — fix each one:\n" + "\n".join(problems)
             )
-        return self._loop(
+        report = self._loop(
             LINT_PROMPT, user_msg,
             ["read_file", "write_file", "list_dir", "grep", "append_log"],
             dispatch=self._lint_dispatch,
         )
+        # Lint's whole job is adding cross-links, so re-point them all.
+        return report + _dangling_note(refresh_stored_links(self.prims.store))

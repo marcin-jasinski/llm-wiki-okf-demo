@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from wikiagent.agent import (MAX_ITERATIONS, Operations, ensure_index_entries,
-                             render_answer_html)
+                             refresh_index_badges, render_answer_html)
 from wikiagent.primitives import Primitives
 from wikiagent.store import LocalStore
 
@@ -119,29 +119,60 @@ def test_loop_stops_at_max_iterations(wiki):
     assert client.calls[-1]["messages"][-1]["role"] == "assistant"
 
 
+def _prims(store, tmp_path):
+    return Primitives(store, tmp_path / "sources")
+
+
 def test_ensure_index_entries_backfills_missing_page(tmp_path):
-    store = LocalStore(tmp_path)
+    store = LocalStore(tmp_path / "wiki")
     store.write("index.md", "# Index\n\n* [Alpha](/concepts/alpha.md) - a\n")
     store.write("concepts/alpha.md", "---\ntype: Concept\ntitle: Alpha\n---\nA\n")
     store.write("concepts/beta.md",
                 "---\ntype: Concept\ntitle: Beta\ndescription: the beta\n---\nB\n")
-    added = ensure_index_entries(store)
+    prims = _prims(store, tmp_path)
+    added = ensure_index_entries(prims)
     assert added == ["concepts/beta.md"]
     index = store.read("index.md")
     assert "* [Beta](/concepts/beta.md) - the beta" in index
     assert "* [Alpha](/concepts/alpha.md) - a" in index  # existing entry untouched
+    assert "Index: added missing catalog entries for concepts/beta.md" in store.read("log.md")
     # idempotent: a second run finds nothing to add
-    assert ensure_index_entries(store) == []
+    assert ensure_index_entries(prims) == []
 
 
 def test_ensure_index_entries_skips_reserved_and_agents(tmp_path):
-    store = LocalStore(tmp_path)
+    store = LocalStore(tmp_path / "wiki")
     store.write("index.md", "# Index\n")
     store.write("log.md", "history\n")
     store.write("AGENTS.md", "conventions\n")
     store.write("concepts/gamma.md", "---\ntype: Concept\ntitle: Gamma\n---\nG\n")
-    added = ensure_index_entries(store)
+    added = ensure_index_entries(_prims(store, tmp_path))
     assert added == ["concepts/gamma.md"]  # log.md / AGENTS.md never cataloged
+
+
+def test_refresh_index_badges_rewrites_only_the_named_entry(tmp_path):
+    store = LocalStore(tmp_path / "wiki")
+    store.write("index.md",
+                "# Concepts\n\n"
+                "* \U0001F7E2 [Alpha](/concepts/alpha.md) - a\n"
+                "* [Beta](/concepts/beta.md) - b\n")
+    store.write("concepts/alpha.md",
+                "---\ntype: Concept\ntitle: Alpha\nstatus: drift_detected\n---\nA\n")
+    store.write("concepts/beta.md", "---\ntype: Concept\ntitle: Beta\n---\nB\n")
+    refreshed = refresh_index_badges(_prims(store, tmp_path), ["concepts/alpha.md"])
+    assert refreshed == ["concepts/alpha.md"]
+    index = store.read("index.md")
+    assert "* \U0001F534 [Alpha](/concepts/alpha.md) - a" in index  # badge flipped
+    assert "* [Beta](/concepts/beta.md) - b" in index  # untouched: no badge, same text
+
+
+def test_refresh_index_badges_is_a_noop_for_an_unlisted_page(tmp_path):
+    store = LocalStore(tmp_path / "wiki")
+    store.write("index.md", "* [Alpha](/concepts/alpha.md) - a\n")
+    store.write("concepts/alpha.md",
+                "---\ntype: Concept\ntitle: Alpha\nstatus: active\n---\nA\n")
+    assert refresh_index_badges(_prims(store, tmp_path), ["concepts/missing.md"]) == []
+    assert store.read("index.md") == "* [Alpha](/concepts/alpha.md) - a\n"
 
 
 def test_ingest_backfills_index_when_llm_forgets(wiki):
@@ -153,8 +184,12 @@ def test_ingest_backfills_index_when_llm_forgets(wiki):
         msg(content="Ingested."),
     ])
     report = make_ops(wiki, client).ingest("sources/a.txt")
+    # on disk the href is relative to index.md, so it resolves when clicked in an
+    # editor or a GitHub preview of the bundle (ADR 0021)...
     index = (wiki / "wiki" / "index.md").read_text(encoding="utf-8")
-    assert "[Alpha](/concepts/alpha.md)" in index
+    assert "[Alpha](concepts/alpha.md)" in index
+    # ...while every other layer still sees the OKF bundle-relative form
+    assert "[Alpha](/concepts/alpha.md)" in LocalStore(wiki / "wiki").read("index.md")
     assert "concepts/alpha.md" in report  # report mentions the backfill
 
 
@@ -225,6 +260,16 @@ def test_render_answer_html_rewrites_local_link_to_rendered_page(tmp_path):
     linked = _linked_path(html)
     assert linked.exists()
     assert "Beta body." in linked.read_text(encoding="utf-8")
+
+
+def test_render_answer_html_keeps_an_anchor_on_the_rewritten_link(tmp_path):
+    """ADR 0015's renderer is the third path over the same links (ADR 0021):
+    an anchored citation must still point at the rendered page, anchor intact."""
+    store = LocalStore(tmp_path)
+    store.write("concepts/beta.md", "---\ntype: Concept\n---\n# Verification\nBeta body.\n")
+    out = render_answer_html("See [Beta](/concepts/beta.md#Verification).", store)
+    href = out.read_text(encoding="utf-8").split('href="')[1].split('"')[0]
+    assert href.startswith("file://") and href.endswith("beta.html#Verification")
 
 
 def test_render_answer_html_multi_hop_links_resolve(tmp_path):

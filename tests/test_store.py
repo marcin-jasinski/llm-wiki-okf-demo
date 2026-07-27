@@ -117,6 +117,7 @@ def test_link_rewritten_to_live_url_on_the_wire(store):
     against once xWiki serves the page (ADR 0017) — it must become the
     target's live view URL on the wire, not stay a bare '.md' href."""
     store = XWikiStore(FakePageClient(), space="WikiDemo", base_url="http://localhost:8080")
+    store.write("tables/orders.md", "the target")  # only a real page is promoted (ADR 0021)
     store.write("index.md", "* [Orders](/tables/orders.md)\n")
     raw = store.client.get(["WikiDemo"], "index")
     assert "orders.md" not in raw
@@ -125,8 +126,112 @@ def test_link_rewritten_to_live_url_on_the_wire(store):
 
 def test_link_rewrite_reversed_on_read(store):
     store = XWikiStore(FakePageClient(), space="WikiDemo", base_url="http://localhost:8080")
+    store.write("tables/orders.md", "the target")
     store.write("index.md", "* [Orders](/tables/orders.md)\n")
+    assert "/bin/view/" in store.client.get(["WikiDemo"], "index")  # promoted on the wire
     assert store.read("index.md") == "* [Orders](/tables/orders.md)\n"
+
+
+def test_dead_link_is_not_promoted_to_a_live_url(store):
+    """The reported 404 (ADR 0021): a catalog entry for a page that was never
+    written must NOT be rewritten into a confident-looking live URL. It stays a
+    plain '.md' href — inert, which is honest."""
+    store = XWikiStore(FakePageClient(), space="WikiDemo", base_url="http://localhost:8080")
+    store.write("services/invoicing-api.md", "real page\n")
+    store.write("index.md", "* [Real](/services/invoicing-api.md)\n"
+                            "* [Ghost](/services/ghost.md)\n")
+    raw = store.client.get(["WikiDemo"], "index")
+    assert "http://localhost:8080/bin/view/WikiDemo/services/invoicing-api" in raw
+    assert "](/services/ghost.md)" in raw  # untouched, not promoted
+    assert store.read("index.md") == ("* [Real](/services/invoicing-api.md)\n"
+                                      "* [Ghost](/services/ghost.md)\n")
+
+
+def test_anchored_link_is_rewritten_and_keeps_its_fragment(store):
+    """LINK_RE used to require the href to END in '.md', so an anchored link was
+    never rewritten and shipped raw (ADR 0021). The anchor must survive onto the
+    live URL, and read() must put it back."""
+    store = XWikiStore(FakePageClient(), space="WikiDemo", base_url="http://localhost:8080")
+    store.write("services/payments.md", "target\n")
+    page = "See [capture](/services/payments.md#Verification).\n"
+    store.write("index.md", page)
+    raw = store.client.get(["WikiDemo"], "index")
+    assert "http://localhost:8080/bin/view/WikiDemo/services/payments#Verification" in raw
+    assert ".md#" not in raw
+    assert store.read("index.md") == page
+
+
+def test_refresh_stored_links_heals_both_directions(store):
+    """The repair path (ADR 0021). Nothing revisits a stored link, so a
+    forward-reference written before its target stays inert forever and a
+    dangling entry stays promoted forever. One post-Operation sweep fixes both."""
+    from wikiagent.agent import refresh_stored_links
+
+    store = XWikiStore(FakePageClient(), space="WikiDemo", base_url="http://localhost:8080")
+    # written first, links to a page that does not exist yet -> not promoted
+    store.write("services/a.md", "See [b](/services/b.md).\n")
+    store.write("index.md", "* [Ghost](/services/ghost.md)\n")
+    store.write("services/b.md", "I exist now.\n")
+    assert "](/services/b.md)" in store.client.get(["WikiDemo", "services"], "a")
+
+    refresh_stored_links(store)
+
+    assert "/bin/view/WikiDemo/services/b" in store.client.get(["WikiDemo", "services"], "a")
+    assert "](/services/ghost.md)" in store.client.get(["WikiDemo"], "index")
+    # content is otherwise untouched — the sweep is a link pass, not an edit
+    assert store.read("services/a.md") == "See [b](/services/b.md).\n"
+
+
+def test_refresh_stored_links_reports_dangling_targets(store):
+    """An unresolvable link is invisible once rendered — it looks like any other
+    link until someone clicks it — so the sweep names it instead of deleting it
+    (OKF §5.3 allows a forward-reference; a human judges which this is)."""
+    from wikiagent.agent import refresh_stored_links
+
+    store.write("index.md", "* [Ghost](/services/ghost.md)\n"
+                            "* [Real](/services/real.md)\n"
+                            "* [Ext](https://github.com/x/y/README.md)\n")
+    store.write("services/real.md", "here\n")
+    assert refresh_stored_links(store) == ["services/ghost.md"]  # external ignored
+    assert "services/ghost.md" in store.read("index.md")  # named, never removed
+
+
+def test_local_store_stores_links_relative_to_the_page(tmp_path):
+    """ADR 0021: a leading slash resolves against the filesystem/web root, not
+    the bundle root, so the OKF form is dead on click in an editor or a GitHub
+    preview. On disk it becomes a true relative path; read() reverses it."""
+    store = LocalStore(tmp_path)
+    store.write("index.md", "* [P](/services/payments.md)\n")
+    store.write("services/payments.md",
+                "See [states](/services/payment-states.md) and [r](/runbooks/x.md).\n")
+
+    assert (tmp_path / "index.md").read_text(encoding="utf-8") == \
+        "* [P](services/payments.md)\n"
+    assert (tmp_path / "services" / "payments.md").read_text(encoding="utf-8") == \
+        "See [states](payment-states.md) and [r](../runbooks/x.md).\n"
+    # every other layer still sees the plain OKF bundle-relative convention
+    assert store.read("index.md") == "* [P](/services/payments.md)\n"
+    assert store.read("services/payments.md") == \
+        "See [states](/services/payment-states.md) and [r](/runbooks/x.md).\n"
+
+
+def test_local_store_leaves_a_legacy_absolute_link_alone_on_read(tmp_path):
+    """A bundle authored before ADR 0021 has leading-slash links on disk.
+    `_rewrite_links_out` never emits one, so the slash unambiguously means
+    'already bundle-relative' — resolving it as page-relative would corrupt it."""
+    store = LocalStore(tmp_path)
+    (tmp_path / "services").mkdir()
+    (tmp_path / "services" / "payments.md").write_text(
+        "See [i](/services/invoicing-api.md).\n", encoding="utf-8")
+    assert store.read("services/payments.md") == "See [i](/services/invoicing-api.md).\n"
+
+
+def test_local_store_external_link_survives_the_round_trip(tmp_path):
+    store = LocalStore(tmp_path)
+    page = "* [Readme](https://github.com/x/y/README.md)\n"
+    store.write("services/payments.md", page)
+    assert (tmp_path / "services" / "payments.md").read_text(encoding="utf-8") == page
+    assert store.read("services/payments.md") == page
 
 
 def test_external_md_link_left_untouched(store):

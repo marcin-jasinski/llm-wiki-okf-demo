@@ -14,6 +14,7 @@ POLL_INTERVAL = 3.0  # seconds
 PROMPT = "\n> "
 SAVE_PROMPT = "\nSave this answer to the wiki? [y/n]: "
 APPLY_PROMPT = "\nApply these findings to the wiki page(s)? [y/n]: "
+SUPERSEDE_PROMPT = "\nApply the proposed supersession(s) to the wiki page(s)? [y/n]: "
 
 # Single-writer (the REPL thread), read by the watcher thread: whichever input()
 # the REPL is currently blocked on, so a watcher report reprints the right one
@@ -78,6 +79,18 @@ def maybe_prompt_apply(router: Router) -> None:
         print(router.apply_pending_records())
 
 
+def maybe_prompt_supersede(router: Router) -> None:
+    """After an ingest proposes one, ask y/n to write it onto the wiki pages.
+
+    Gated like a Verify apply (ADR 0022): Ingest only ever queues a
+    supersession via record_supersession, never lands it itself — this is the
+    one place a human decides an already-published page gets structurally
+    edited.
+    """
+    if router.pending_supersessions and _ask(SUPERSEDE_PROMPT):
+        print(router.apply_pending_supersessions())
+
+
 def main():
     # Windows consoles default to a legacy code page (e.g. cp1250); LLM output
     # can carry characters outside it (✓, —, emoji). Print as UTF-8, replacing
@@ -105,6 +118,7 @@ def main():
             print(router.handle(text))
             maybe_prompt_save(router)
             maybe_prompt_apply(router)
+            maybe_prompt_supersede(router)
     except (KeyboardInterrupt, EOFError):
         pass
     stop.set()

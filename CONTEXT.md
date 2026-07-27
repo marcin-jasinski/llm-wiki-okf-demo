@@ -40,6 +40,14 @@ _Avoid_: dispatcher, orchestrator
 The pluggable storage interface behind the six file primitives — the one seam where local disk (`WIKI_DIR`) and remote xWiki implementations diverge. The LLM never sees which store is active; Operations and prompts are store-agnostic. Selected per process via `WIKI_BACKEND`.
 _Avoid_: backend (alone — ambiguous with the LLM backend), driver, adapter
 
+**Stored Link Form**:
+What a cross-link actually looks like in storage, as opposed to the one bundle-relative form (`[title](/path/page.md)`) every layer above the Wiki Store sees. Each store rewrites on write and reverses on read: xWiki stores the target's live view URL, local disk stores a path relative to the page holding the link. Neither is directly clickable in the other's world, which is why the conversion is the store's job and not the model's (ADR 0021).
+_Avoid_: canonical link (ambiguous — the bundle-relative form is the canonical one), link format
+
+**Dangling Link**:
+A cross-link whose target page exists nowhere in the bundle. Legal under OKF §5.3 as a forward-reference to a not-yet-written concept, and indistinguishable from a model's phantom page — one it narrated writing and never wrote. Never promoted to a live URL and never auto-removed; reported by name after every write Operation so a human decides which it is (ADR 0021).
+_Avoid_: broken link (says it's a defect, which begs the question), orphan (already means a page with no *inbound* links)
+
 **xWiki MCP Server**:
 Our thin, agent-agnostic MCP server exposing generic xWiki page tools (`get_page`, `put_page`, `list_pages`, `delete_page`) over stdio, wrapping xWiki's REST API. Auto-spawned by the agent when the xWiki Wiki Store is active. Distinct from `mcp_server.py`, which exposes the three Operations to external MCP hosts.
 _Avoid_: conflating it with the Operations MCP server
@@ -47,6 +55,17 @@ _Avoid_: conflating it with the Operations MCP server
 **Wiki Conventions doc** (`AGENTS.md`):
 An optional file at the Wiki Repo root, supplied by whoever owns that repo, appended to the agent's baked-in system prompt to add domain-specific guidance (preferred concept types, tag taxonomy, etc). Realizes the LLM Wiki spec's "schema" layer.
 _Avoid_: schema — OKF already reserves "Schema" for the `# Schema` body heading (an asset's columns/fields); reusing it for this file would collide with that meaning.
+
+**Supersession**:
+The explicit, wiki-stated fact that a newer document corrects a specific claim on an older
+page — distinct from `status`, which is Verify's code-vs-doc drift signal and never
+supersession's. Marked at claim granularity: the superseded heading gets a `[SUPERSEDED] `
+prefix (original prose untouched, same mechanism as `[DEPRECATED]` but a distinct tag, since
+the two facts are independent and can both apply to one heading), and both pages carry a flat
+frontmatter pointer to the other (`superseded_by` / `supersedes`). Detected by Ingest as a
+model judgment, but written through a structured tool and deterministic apply, gated by a
+human y/n — the one Ingest write that isn't unguarded (ADR 0022).
+_Avoid_: deprecated (that tag means Verify found code drift, not doc lineage), status (orthogonal, not a value of it)
 
 **Self-Healing Lint**:
 The Lint Operation's behavior of directly writing fixes for structural issues (orphan pages, missing cross-references, unlinked mentioned concepts) instead of only reporting them. Deliberately excludes content-judgment fixes (contradictions, staleness) — those stay undetected/unfixed by this Operation.

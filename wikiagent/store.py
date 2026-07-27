@@ -5,6 +5,7 @@ implements this same interface over MCP, mapping each path to an xWiki page per
 ADR 0012.
 """
 
+import posixpath
 import re
 from pathlib import Path
 from typing import List, Optional, Protocol
@@ -53,12 +54,49 @@ class LocalStore:
         return p
 
     def read(self, rel: str) -> str:
-        return self._abs(rel).read_text(encoding="utf-8")
+        return self._rewrite_links_in(
+            self._abs(rel).read_text(encoding="utf-8"), rel)
 
     def write(self, rel: str, content: str) -> None:
         p = self._abs(rel)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content, encoding="utf-8")
+        p.write_text(self._rewrite_links_out(content, rel), encoding="utf-8")
+
+    @staticmethod
+    def _rewrite_links_out(content: str, rel: str) -> str:
+        """Store a cross-link as a path relative to the page holding it (ADR
+        0021). The OKF bundle-relative form (`/services/x.md`) is what every
+        other layer sees, but no markdown renderer resolves a leading slash
+        against the bundle root — an editor or a GitHub preview of the bundle
+        resolves it against the filesystem or web root, where nothing is. So on
+        disk the link becomes `services/x.md` / `../runbooks/x.md`, which is
+        what a renderer can actually follow. Reversed by `_rewrite_links_in`.
+        External (`://`) links are left alone, same rule as XWikiStore."""
+        base = posixpath.dirname(rel) or "."
+
+        def repl(m: re.Match) -> str:
+            href = m.group(1)
+            if "://" in href:
+                return m.group(0)
+            return "](" + posixpath.relpath(href, base)
+
+        return LINK_RE.sub(repl, content)
+
+    @staticmethod
+    def _rewrite_links_in(content: str, rel: str) -> str:
+        """Inverse of `_rewrite_links_out`. A link that already carries a
+        leading slash is bundle-relative as stored (a hand-authored bundle from
+        before this change) and is passed through untouched — `_rewrite_links_out`
+        never emits one, so the slash is an unambiguous marker."""
+        base = posixpath.dirname(rel)
+
+        def repl(m: re.Match) -> str:
+            href = m.group(1)
+            if "://" in href or m.group(0).startswith("](/"):
+                return m.group(0)
+            return "](/" + posixpath.normpath(posixpath.join(base, href))
+
+        return LINK_RE.sub(repl, content)
 
     def list(self, rel: str = "") -> list[str]:
         """One directory level: file names, subdirectories with a '/' suffix."""
@@ -133,32 +171,44 @@ class XWikiStore:
 
     def write(self, rel: str, content: str) -> None:
         spaces, name = self._to_ref(rel)
-        content = self._rewrite_links_out(_to_xwiki_markdown(content))
+        # `| {rel}`: the page being written is about to exist, so a self-link
+        # (or a link from a page to itself via the sweep) is not a dead target.
+        # ponytail: one extra list_all REST call per write — single-digit page
+        # counts here. Cache it on the store if a real bundle makes writes slow.
+        known = set(self.walk()) | {rel}
+        content = self._rewrite_links_out(_to_xwiki_markdown(content), known)
         self.client.put(spaces, name, content)
 
-    def _rewrite_links_out(self, content: str) -> str:
+    def _rewrite_links_out(self, content: str, known: set[str]) -> str:
         """Point a bundle-relative `.md` cross-link at the target's live xWiki
         URL (ADR 0017): a raw '.md' href has nothing to resolve against once
         xWiki serves the page, so links break. Reversed by `_rewrite_links_in`
         on read, so every other layer still sees plain bundle-relative links.
         Leaves alone anything with a scheme ("://") — an external citation
-        link that happens to end in .md, not one of ours."""
+        link that happens to end in .md, not one of ours.
+
+        Only a link whose target the store actually holds is promoted (ADR
+        0021). A forward-reference to a page that was never written stays a
+        plain `.md` href: inert, which is honest, instead of a confident live
+        URL that 404s. `agent.refresh_stored_links` re-runs this pass after an
+        Operation, so a forward-reference that got written later is promoted
+        then — the ordering inside a run does not decide a link's fate."""
         def repl(m: re.Match) -> str:
             href = m.group(1)
-            if "://" in href:
+            if "://" in href or href not in known:
                 return m.group(0)
-            return f"]({self.page_url(href)})"
+            return f"]({self.page_url(href)}"
         return LINK_RE.sub(repl, content)
 
     def _rewrite_links_in(self, content: str) -> str:
         """Inverse of `_rewrite_links_out`."""
         prefix = self.base_url + "/bin/view/" + quote(self.space, safe="") + "/"
         def repl(m: re.Match) -> str:
-            href = m.group(1)
+            href, _, frag = m.group(1).partition("#")
             if not href.startswith(prefix):
                 return m.group(0)
             path = "/".join(unquote(part) for part in href[len(prefix):].split("/"))
-            return f"](/{path}.md)"
+            return f"](/{path}.md{'#' + frag if frag else ''})"
         return _ANY_LINK_RE.sub(repl, content)
 
     def walk(self) -> List[str]:

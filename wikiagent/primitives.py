@@ -49,6 +49,17 @@ class Primitives:
         self.store = store
         self.sources_dir = Path(sources_dir).resolve()
         self.code_dir = Path(code_dir).resolve() if code_dir else None
+        # Per-Operation write accumulator (ticket 14): every successful write_file
+        # appends its rel path here, so append_log's "wrote: ..." line is sourced
+        # from what actually happened, never from the model's own narration.
+        self._writes: list[str] = []
+
+    def reset_writes(self) -> None:
+        """Clear the write accumulator. Called at the start of a deterministic
+        flow that writes through `write_file` (Ingest, Lint, the Verify-apply
+        and answer-filing steps in router.py) so a write left over from an
+        unrelated earlier flow is never credited to this one's log entry."""
+        self._writes = []
 
     def _local_dir(self, root: str) -> Path:
         """The on-disk directory behind a read-only root."""
@@ -86,6 +97,7 @@ class Primitives:
         if rel == "index.md":
             self._check_index_keeps_links(content)
         self.store.write(rel, clean_frontmatter(content))
+        self._writes.append(rel)
         return f"wrote {path}"
 
     def _check_index_keeps_links(self, new_content: str) -> None:
@@ -93,12 +105,20 @@ class Primitives:
         still be linked after a write. Entries may be reworded/reorganized
         freely — only silently dropping an existing catalog entry is rejected,
         which is what an ingest that forgets to merge in the prior index looks
-        like (each run overwriting index.md with only its own new entry)."""
+        like (each run overwriting index.md with only its own new entry).
+
+        Dropping a link to a page that does not exist is allowed (ADR 0021):
+        that is a repair, and nothing else in the system can perform it — the
+        rewriter keeps publishing a dangling entry as a live URL and
+        `ensure_index_entries` only appends, so without this the dead entry is
+        permanent. The guard's intent is untouched: a clobbering write drops
+        links to pages that DO exist, and is still rejected."""
         try:
             old_content = self.store.read("index.md")
         except (FileNotFoundError, OSError):
             return
         dropped = set(LINK_RE.findall(old_content)) - set(LINK_RE.findall(new_content))
+        dropped &= set(self.store.walk())
         if dropped:
             raise SandboxError(
                 "wiki/index.md must keep every existing catalog entry: this write "
@@ -111,8 +131,18 @@ class Primitives:
         only supplies the message text. Entries are blank-line-separated, not
         just newline-separated: Markdown (incl. xWiki's CommonMark renderer)
         treats a single '\\n' as a soft break that collapses into the same
-        line — a blank line forces each entry onto its own rendered line."""
+        line — a blank line forces each entry onto its own rendered line.
+
+        Hybrid entry (ticket 14): the model's prose sentence is kept for
+        readability, but the entry also carries a mechanical `wrote: ...` line
+        listing every path `write_file` actually wrote since the accumulator was
+        last reset or consumed — never the model's own claim of what it wrote.
+        Consumed (cleared) here, so the next entry only reports its own writes.
+        """
         entry = f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] - {message}"
+        if self._writes:
+            entry += f"\nwrote: {', '.join(self._writes)}"
+            self._writes = []
         try:
             old = self.store.read("log.md").rstrip("\n")
         except (FileNotFoundError, OSError):

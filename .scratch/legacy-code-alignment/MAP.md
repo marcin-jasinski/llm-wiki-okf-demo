@@ -1,7 +1,8 @@
 # Map: Legacy Architecture Onboarding & Code Alignment — the drift demo
 
 Labels: wayfinder:map
-Status: open (charted 2026-07-26)
+Status: closed 2026-07-27 — tickets 01–07 resolved, 08 ruled out of scope (superseded).
+Continues as the [Presentable Legacy Demo map](../presentable-legacy-demo/MAP.md).
 Children: issues/01 … issues/08
 
 ## Destination
@@ -139,3 +140,9 @@ end-to-end run against the running xWiki**, plus tests covering the new Verify p
 - **Multi-commit drift lifecycle** — one re-verify beat only.
 - **A stakeholder-facing deck / non-technical narrative artifact** — the walkthrough is the
   deliverable.
+- **[Ticket 08 — walkthrough + live end-to-end verification](issues/08-walkthrough-and-live-verification.md)**
+  — closed unresolved 2026-07-27, superseded. Its deliverable is captured output, and the
+  [Presentable Legacy Demo map](../presentable-legacy-demo/MAP.md) changes the corpus, the
+  link handling, and the generated page format out from under it. Absorbed by
+  [that map's ticket 13](../presentable-legacy-demo/issues/13-live-run-and-walkthrough.md).
+  This map's route ends here with everything else closed; the walkthrough is written there.

@@ -9,6 +9,7 @@ from wikiagent.repl import (
     PROMPT,
     SAVE_PROMPT,
     maybe_prompt_save,
+    maybe_prompt_supersede,
     new_files,
     report_ingest,
 )
@@ -87,3 +88,26 @@ def test_maybe_prompt_save_marks_save_prompt_active_while_blocked(monkeypatch):
     maybe_prompt_save(router)
     assert seen_while_blocked == [SAVE_PROMPT]
     assert repl._current_prompt == PROMPT  # restored once the answer comes back
+
+
+def test_maybe_prompt_supersede_skips_when_nothing_pending(monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda prompt: (_ for _ in ()).throw(
+        AssertionError("input() should not be called")))
+    maybe_prompt_supersede(SimpleNamespace(pending_supersessions=[]))
+
+
+def test_maybe_prompt_supersede_applies_on_yes(monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    router = SimpleNamespace(pending_supersessions=[{"old_page": "x.md"}],
+                             apply_pending_supersessions=lambda: "applied supersession to 1 page(s): x.md")
+    maybe_prompt_supersede(router)
+    assert "applied supersession" in capsys.readouterr().out
+
+
+def test_maybe_prompt_supersede_skips_on_no(monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda prompt: "n")
+    calls = []
+    router = SimpleNamespace(pending_supersessions=[{"old_page": "x.md"}],
+                             apply_pending_supersessions=lambda: calls.append(1))
+    maybe_prompt_supersede(router)
+    assert calls == []

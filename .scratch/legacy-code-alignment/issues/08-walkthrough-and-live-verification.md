@@ -1,9 +1,19 @@
 # Task: walkthrough + live end-to-end verification on xWiki
 
 Labels: wayfinder:task
-Status: ready-for-agent
+Status: wontfix — **closed unresolved 2026-07-27, superseded, ruled out of scope**
 Blocked-by: — (06-author-demo-corpus, 07-build-verify-operation both closed 2026-07-26)
 Map: ../MAP.md
+
+> **Superseded.** This ticket was never run. Its whole value is *captured output*, and the
+> [Presentable Legacy Demo map](../../presentable-legacy-demo/MAP.md) changes the corpus
+> (2 docs → 6), the link handling, and the generated page format — so a run now would
+> capture output that map immediately invalidates. Absorbed by
+> [ticket 13](../../presentable-legacy-demo/issues/13-live-run-and-walkthrough.md).
+>
+> **The setup notes and gotchas below remain accurate and are still worth reading** — the
+> `CODE_DIR` / `git_head` behaviour, the re-verify beat needing a commit, the Maven
+> prerequisites, and the open CommonMark-table question all carry forward unchanged.
 
 ## Question
 

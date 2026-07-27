@@ -237,6 +237,46 @@ def test_apply_output_is_still_okf_conformant():
     assert okf.check_page(okf.apply_findings(PAGE, FINDINGS, commit="abc")) == []
 
 
+# --- embedded code excerpts (ADR 0023 part A) ------------------------------
+
+def test_apply_embeds_an_excerpt_for_a_resolvable_citation(tmp_path):
+    (tmp_path / "PaymentController.java").write_text(
+        "\n".join(f"line {n}" for n in range(1, 100)) + "\n", encoding="utf-8")
+    findings = [{"claim": "x", "outcome": "confirmed",
+                "found_at": "code/PaymentController.java:52",
+                "reachable_from": "code/PaymentController.java:52"}]
+    out = okf.apply_findings(PAGE, findings, commit="abc", code_dir=tmp_path)
+    assert "```java" in out
+    assert "line 52" in out
+    assert "line 49" in out and "line 55" in out  # +/- the excerpt window
+    assert "line 48" not in out and "line 56" not in out  # window doesn't over-reach
+
+
+def test_apply_degrades_visibly_on_a_line_that_does_not_resolve(tmp_path):
+    (tmp_path / "PaymentController.java").write_text("only one line\n", encoding="utf-8")
+    findings = [{"claim": "x", "outcome": "confirmed",
+                "found_at": "code/PaymentController.java:52",
+                "reachable_from": "code/PaymentController.java:1"}]
+    out = okf.apply_findings(PAGE, findings, commit="abc", code_dir=tmp_path)
+    assert "excerpt unavailable" in out
+    # the finding itself is kept, not dropped, on a bad citation
+    assert "documented behaviour found at: code/PaymentController.java:52" in out
+
+
+def test_apply_no_excerpt_for_a_reachable_from_with_no_citation():
+    # the "unreachable" case names no file:line at all — nothing to excerpt,
+    # and that is not the same as a bad citation, so no marker either
+    findings = [{**FINDINGS[0], "reachable_from": "nothing — dead code, no callers"}]
+    out = okf.apply_findings(PAGE, findings, commit="abc")
+    assert "excerpt unavailable" not in out
+
+
+def test_apply_without_code_dir_renders_plain_citations_only():
+    out = okf.apply_findings(PAGE, FINDINGS, commit="abc")
+    assert "```" not in out
+    assert "excerpt unavailable" not in out
+
+
 # --- the human-gated apply seam (Router) ----------------------------------
 
 def _router(prims, responses):
@@ -283,8 +323,29 @@ def test_apply_writes_the_page_and_logs_it(prims):
     page = prims.store.read("services/payments.md")
     assert "[DEPRECATED] Invoice creation" in page
     assert "status: drift_detected" in page
-    assert "Verification: services/payments.md" in prims.store.read("log.md")
+    log = prims.store.read("log.md")
+    assert "Verification: services/payments.md" in log
+    # ticket 14: the log entry is derived from what write_file actually did,
+    # not from a model claim — there is no model in this deterministic path.
+    assert "wrote: services/payments.md" in log
     assert r.pending_records == []
+
+
+def test_apply_refreshes_the_catalog_badge_in_place(prims):
+    """ADR 0023 part B: a re-verify that flips status must flip the catalog
+    badge too, touching only that one entry's badge — not its position or text."""
+    prims.store.write(
+        "index.md",
+        "# Services\n\n"
+        "* \U0001F7E2 [Payments to Invoicing](/services/payments.md) - "
+        "How a payment becomes an invoice.\n")
+    r = _router(prims, [])
+    r.pending_records = [{"page": "services/payments.md", "commit": "abc",
+                          "findings": FINDINGS}]
+    r.apply_pending_records()
+    index = prims.store.read("index.md")
+    assert ("* \U0001F534 [Payments to Invoicing](/services/payments.md) - "
+           "How a payment becomes an invoice.") in index
 
 
 def test_apply_skips_records_that_failed_to_parse(prims):

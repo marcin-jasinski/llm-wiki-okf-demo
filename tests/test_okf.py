@@ -2,8 +2,11 @@
 and Lint, and the deterministic wrap-with-frontmatter save (ADR 0006).
 """
 
+import pytest
+
 from wikiagent.okf import (
-    check_bundle, check_page, check_pages, clean_frontmatter, wrap_frontmatter,
+    check_bundle, check_page, check_pages, clean_frontmatter, index_entry,
+    wrap_frontmatter,
 )
 
 GOOD = """---
@@ -98,3 +101,22 @@ def test_clean_frontmatter_noop_without_frontmatter():
 
 def test_clean_frontmatter_noop_when_already_clean():
     assert clean_frontmatter(GOOD) == GOOD
+
+
+# --- index_entry status badge (ADR 0023 part B) ---------------------------
+
+@pytest.mark.parametrize("status,badge", [
+    ("active", "\U0001F7E2"), ("drift_detected", "\U0001F534"),
+    ("unverified", "\U0001F7E1"), ("deprecated", "⚫"),
+])
+def test_index_entry_badges_a_known_status(status, badge):
+    page = f"---\ntype: Concept\ntitle: X\nstatus: {status}\n---\nbody\n"
+    entry = index_entry("x.md", page)
+    assert entry.startswith(f"* {badge} [X](/x.md)")
+
+
+def test_index_entry_no_status_key_gets_no_badge():
+    """Absence of `status` means Verify never touched the page — a different
+    fact from `unverified`, and must not be badged at all (ADR 0023)."""
+    page = "---\ntype: Concept\ntitle: X\n---\nbody\n"
+    assert index_entry("x.md", page) == "* [X](/x.md)"
