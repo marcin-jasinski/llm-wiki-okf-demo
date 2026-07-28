@@ -83,8 +83,9 @@ class MCPPageClient:
         r = json.loads(self._s.call("get_page", {"spaces": spaces, "name": name}))
         return r["content"] if r["exists"] else None
 
-    def put(self, spaces: list[str], name: str, content: str) -> None:
-        self._s.call("put_page", {"spaces": spaces, "name": name, "content": content})
+    def put(self, spaces: list[str], name: str, content: str, title: str = "") -> None:
+        self._s.call("put_page", {"spaces": spaces, "name": name,
+                                  "content": content, "title": title})
 
     def delete(self, spaces: list[str], name: str) -> None:
         self._s.call("delete_page", {"spaces": spaces, "name": name})

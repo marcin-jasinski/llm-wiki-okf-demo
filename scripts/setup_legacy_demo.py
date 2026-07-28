@@ -33,6 +33,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+# The repo root, for `wikiagent` below. `uv run scripts/setup_legacy_demo.py`
+# puts the SCRIPT's directory on sys.path, not the working directory, so
+# without this the documented command dies on ModuleNotFoundError. pytest hides
+# the gap — its pythonpath = ["."] does the same job for the test suite only.
+sys.path.insert(0, str(Path(__file__).parent.parent))
 import reset_sources  # noqa: E402  (sibling script — see sys.path above)
 import reset_xwiki  # noqa: E402
 
@@ -46,6 +51,23 @@ BASELINE_DIR = Path(__file__).parent.parent / "demo" / "sources.legacy"
 
 def _baseline_docs() -> list[str]:
     return sorted(p.name for p in BASELINE_DIR.glob("*.docx"))
+
+
+def _check_conventions(prims) -> None:
+    """Fail fast if the Wiki Conventions doc is not in place before the ingests.
+
+    Installing it is the reset scripts' job (reset_sources keeps it on disk,
+    reset_xwiki re-uploads it to the space), so this only verifies — the same
+    check the manual flow gets for free by running those two scripts. Without
+    it every Ingest runs with no page-kind taxonomy and invents its own
+    categories, which is not obvious until the wiki is already built.
+    """
+    try:
+        text = prims.read_file("wiki/AGENTS.md")
+    except (FileNotFoundError, OSError):
+        sys.exit("wiki/AGENTS.md is missing — the reset scripts install it; "
+                 "check demo/wiki/AGENTS.md exists")
+    print(f"[setup] conventions in place ({len(text)} bytes)")
 
 
 def _ingest_baseline(ops, sources_dir: Path) -> None:
@@ -79,6 +101,7 @@ def main() -> None:
     if settings.wiki_backend == "xwiki":
         reset_xwiki.main()
 
+    _check_conventions(prims)
     _ingest_baseline(ops, settings.raw_sources_dir)
     if verify:
         _verify_baseline(ops, prims)

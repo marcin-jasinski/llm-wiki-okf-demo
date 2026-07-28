@@ -62,9 +62,14 @@ def get_page(spaces: list[str], name: str) -> str:
 
 
 @mcp.tool()
-def put_page(spaces: list[str], name: str, content: str) -> str:
-    """Create or update a page, storing content verbatim as markdown/1.2."""
-    xml = PAGE_XML.format(title=_xml_escape(name), syntax=SYNTAX,
+def put_page(spaces: list[str], name: str, content: str, title: str = "") -> str:
+    """Create or update a page, storing content verbatim as markdown/1.2.
+
+    `title` is the page's display title — what xWiki shows as the heading and in
+    breadcrumbs. Defaults to `name` (the URL slug) when not given, which is what
+    a caller with no better title wants.
+    """
+    xml = PAGE_XML.format(title=_xml_escape(title or name), syntax=SYNTAX,
                           content=_xml_escape(content))
     r = httpx.put(_page_url(spaces, name), auth=AUTH, content=xml,
                   headers={"Content-Type": "application/xml"}, timeout=60)

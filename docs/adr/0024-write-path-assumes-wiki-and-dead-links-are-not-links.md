@@ -76,18 +76,34 @@ link to nothing, indistinguishable from a working one until someone clicks it �
 outcome ADR 0021 set out to prevent, reached from the other side. Not promoting it fixed the
 *URL laundering* and left the *link laundering* in place.
 
-`XWikiStore.write` now stores a dangling target **as a code span**, not a link:
-`` `[Payments Service](/services/payments-service.md)` ``. The reader sees the intended page
-name and path as plain text; no `<a>` is emitted. `read` unwraps it, so every layer above the
-store still sees an ordinary bundle-relative link, `refresh_stored_links` still round-trips a
-page byte-for-byte, and a target written later is promoted to a real live link on the next
-sweep. OKF §5.3's forward-reference survives intact — it is still recorded, still reported by
-`_dangling_note`, still never auto-removed.
+`XWikiStore.write` now keeps a dangling link's **label as ordinary visible text** and carries
+the target in HTML comments either side of it:
 
-Backslash escaping (`\[label\](href)`) was tried first and rejected: xWiki's markdown/1.2
-renders the backslashes literally instead of consuming them. Promoting the link and letting
-xWiki show its own "page does not exist" screen was also rejected — markdown emits it as an
-external link, so xWiki gives it no red-link treatment and the click still 404s.
+```
+<!--okf-link:/services/payments-service.md-->Payments Service<!--/okf-link-->
+```
+
+xWiki's markdown passes a comment straight through into the rendered HTML, where a browser
+shows nothing — verified in paragraph, list-item and table-cell context. So the sentence reads
+normally ("See general Payments API error semantics."), no `<a>` is emitted, and `read`
+reconstructs the link exactly. Every layer above the store still sees an ordinary
+bundle-relative link, `refresh_stored_links` still round-trips a page byte-for-byte, and a
+target written later is promoted to a real live link on the next sweep. OKF §5.3's
+forward-reference survives intact — still recorded, still reported by `_dangling_note`, still
+never auto-removed.
+
+Reversibility is not optional here, which rules out simply dropping the link: `_dangling_note`
+sources its report from `store.read`, so a de-link that cannot be reversed would silence the
+very report that tells a human a phantom page was narrated.
+
+Three forms were tried and rejected first. **Backslash escaping** (`\[label\](href)`): xWiki's
+markdown/1.2 renders the backslashes literally instead of consuming them. **Promoting the link
+anyway** and letting xWiki show its own "page does not exist" screen: markdown emits it as an
+external link, so xWiki gives it no red-link treatment (confirmed against relative, dotted,
+`doc:`-scheme and absolute hrefs — all render as `wikiexternallink`) and the click still 404s.
+**A code span** (`` `[label](/path.md)` ``): correct but reader-hostile — it puts raw markdown
+syntax on the page, which reads as a broken link rather than a not-yet-written one. That was
+this ADR's first implementation and it was reported as a bug within the hour.
 
 This needs a whole-link regex, which `LINK_RE` cannot provide: it starts at `](` and so cannot
 see the label, and adding a capture group would break the two callers that rely on

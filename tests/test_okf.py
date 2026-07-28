@@ -103,6 +103,32 @@ def test_clean_frontmatter_noop_when_already_clean():
     assert clean_frontmatter(GOOD) == GOOD
 
 
+def test_verified_page_survives_clean_frontmatter_round_trip():
+    """The lost-badge bug. A `source_docs:` provenance string is long enough
+    that PyYAML used to wrap it onto an indented continuation line; stripping
+    that indentation (which clean_frontmatter did unconditionally) produced
+    frontmatter that no longer parsed, so a freshly verified page silently
+    lost its `status` and its index badge. Both ends are fixed — nothing we
+    write wraps, and clean_frontmatter only de-indents what is already broken."""
+    import yaml
+
+    from wikiagent.okf import apply_findings, index_entry, parse_frontmatter
+
+    page = wrap_frontmatter("# Fields\n\nstuff\n", type="Entity", title="Payment")
+    fm, body = parse_frontmatter(page)
+    fm["source_docs"] = ["svn://svn.meridian.internal/arch/payments/data-model."
+                         "doc@r4821 — J. Kowalski (Architecture), 2019-03-14"]
+    page = f"---\n{yaml.safe_dump(fm, sort_keys=False, allow_unicode=True)}---\n{body}"
+
+    verified = apply_findings(page, [{"claim": "c", "outcome": "confirmed",
+                                      "found_at": "code/P.java:1",
+                                      "reachable_from": "code/Q.java:2"}],
+                              commit="abc1234")
+    stored = clean_frontmatter(verified)          # what write_file does
+    assert parse_frontmatter(stored)[0]["status"] == "active"
+    assert index_entry("data-model/payment.md", stored).startswith("* \U0001F7E2 [")
+
+
 # --- index_entry status badge (ADR 0023 part B) ---------------------------
 
 @pytest.mark.parametrize("status,badge", [

@@ -37,12 +37,30 @@ LINK_RE = re.compile(r"\]\(/?([^)\s#]+\.md)(?=[)#])")
 MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(/?([^)\s#]+\.md)(#[^)\s]*)?\)")
 
 
+def _dump_frontmatter(fm: dict) -> str:
+    """YAML for a frontmatter block, on one line per value.
+
+    `width` is the point of this helper. At PyYAML's default (80) a long plain
+    scalar is wrapped onto a continuation line indented by two spaces — and
+    `source_docs` provenance strings are long by design (ADR 0019). That
+    indentation is the only load-bearing whitespace this project's frontmatter
+    ever has, and `clean_frontmatter` used to strip it, leaving YAML that no
+    longer parsed: a verified page silently lost its `status` and so its index
+    badge. Never wrapping means the case cannot arise on anything we write.
+    """
+    return yaml.safe_dump(fm, sort_keys=False, allow_unicode=True,
+                          width=2 ** 20).strip()
+
+
 def clean_frontmatter(text: str) -> str:
     """Sanitize a leading OKF frontmatter block against stray tabs/spaces that
-    make it unparseable: strips whitespace before the opening `---` and any
-    leading indentation on the lines inside it. This project's frontmatter is
-    always flat scalars/lists (see OKF_CONVENTIONS), so no indentation there
-    is ever meaningful — a leading tab/space is always LLM noise, never intent.
+    make it unparseable: strips whitespace before the opening `---`, and any
+    leading indentation on the lines inside it **only when the block does not
+    already parse**. This project's frontmatter is flat scalars/lists (see
+    OKF_CONVENTIONS), so indentation is normally LLM noise — but not always:
+    YAML indents the continuation of a wrapped scalar, and de-indenting that
+    turns valid frontmatter into invalid frontmatter. Repair only what is
+    actually broken; anything that parses is left byte-for-byte alone.
     Pages with no frontmatter block pass through untouched."""
     stripped = text.lstrip(" \t\r\n")
     if not stripped.startswith("---\n"):
@@ -50,9 +68,12 @@ def clean_frontmatter(text: str) -> str:
     end = stripped.find("\n---\n", 4)
     if end == -1:
         return text
-    fm = "\n".join(line.lstrip(" \t") for line in stripped[4:end + 1].splitlines())
-    body = stripped[end + 5:]
-    return f"---\n{fm}\n---\n{body}"
+    block, body = stripped[4:end + 1], stripped[end + 5:]
+    try:
+        yaml.safe_load(block)
+    except yaml.YAMLError:
+        block = "\n".join(line.lstrip(" \t") for line in block.splitlines()) + "\n"
+    return f"---\n{block.rstrip(chr(10))}\n---\n{body}"
 
 
 def parse_frontmatter(text: str):
@@ -305,7 +326,7 @@ def apply_findings(text: str, findings: list[dict], *, commit: str,
         render_verification(findings, commit=commit, when=when, status=status,
                             code_dir=code_dir))
     # sort_keys=False keeps the page's original key order; new keys land at the end.
-    header = yaml.safe_dump(fm, sort_keys=False, allow_unicode=True).strip()
+    header = _dump_frontmatter(fm)
     return f"---\n{header}\n---\n\n{body.lstrip()}"
 
 
@@ -323,7 +344,7 @@ def apply_supersession(old_text: str, section: str, *, new_page: str) -> str:
     fm = dict(fm) if fm else {"type": "Concept"}
     fm["superseded_by"] = new_page
     body = _prefix_heading(body, {section.strip()}, SUPERSEDED_TAG)
-    header = yaml.safe_dump(fm, sort_keys=False, allow_unicode=True).strip()
+    header = _dump_frontmatter(fm)
     return f"---\n{header}\n---\n\n{body.lstrip()}"
 
 
@@ -334,7 +355,7 @@ def mark_supersedes(new_text: str, *, old_page: str) -> str:
     fm, body = parse_frontmatter(new_text)
     fm = dict(fm) if fm else {"type": "Concept"}
     fm["supersedes"] = old_page
-    header = yaml.safe_dump(fm, sort_keys=False, allow_unicode=True).strip()
+    header = _dump_frontmatter(fm)
     return f"---\n{header}\n---\n\n{body.lstrip()}"
 
 
@@ -347,5 +368,5 @@ def wrap_frontmatter(body: str, *, type: str, title: str,
     if tags:
         fm["tags"] = tags
     fm["timestamp"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    header = yaml.safe_dump(fm, sort_keys=False, allow_unicode=True).strip()
+    header = _dump_frontmatter(fm)
     return f"---\n{header}\n---\n\n{body.rstrip()}\n"

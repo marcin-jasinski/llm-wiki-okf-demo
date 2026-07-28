@@ -171,8 +171,16 @@ INGEST_PROMPT = """\
 Operation: Ingest. Integrate the given source into the wiki:
 1. Read the source (read_file for sources/ paths, fetch_url for URLs).
 2. Read wiki/index.md and any related existing pages.
-3. Write or update concept pages capturing the source's key knowledge, cross-linked both ways.
-4. Write a source summary page for the source itself (under `sources/`), citing it.
+3. Write or update concept pages — what is TRUE OF THE SYSTEM, synthesised across every \
+source that touches it, cross-linked both ways. A concept page is not a retelling of one \
+document. Before writing one, check what it would contain: if it would follow this source's \
+own structure section by section, or restate the document end to end, do NOT write it — the \
+source summary in step 4 already is that page, and a near-copy under a second title makes \
+the wiki look twice its size while doubling what has to be kept true. Prefer updating an \
+existing concept page, adding only what this source adds to it.
+4. Write a source summary page for the source itself (under `sources/`) — what THIS DOCUMENT \
+claims and where it came from, linking to the concept pages its claims landed on. It records \
+the document; it is not a second copy of the knowledge.
 If the source states its own provenance (a repository path, revision/commit, author, date — \
 older documents often carry a revision block), record it on every concept page you write from \
 it, as a frontmatter `source_docs:` list of one string per source, e.g. \
@@ -388,6 +396,9 @@ def git_head(code_dir) -> str:
         return "unknown"
 
 
+UNCATALOGUED = "## Uncatalogued"
+
+
 def ensure_index_entries(prims) -> list[str]:
     """Deterministically guarantee every concept page is linked from index.md.
 
@@ -412,11 +423,16 @@ def ensure_index_entries(prims) -> list[str]:
         new_lines.append(okf.index_entry(rel, store.read(rel)))
         added.append(rel)
     if added:
-        # ponytail: appends missed entries as a flat list at the end, not slotted
-        # into the LLM's sections. It's a backstop for presence, not curation —
-        # Lint/Ingest still organize nicely; this only catches what they dropped.
+        # ponytail: appends missed entries under one heading of their own rather
+        # than slotting each into the LLM's sections. It's a backstop for
+        # presence, not curation — Lint/Ingest still organize nicely; this only
+        # catches what they dropped. The heading is load-bearing though: a bare
+        # append lands under whatever section happens to be last, which put four
+        # data-model pages and an API endpoint under "## Sources" and made them
+        # read as misfiled rather than as uncatalogued.
+        heading = "" if UNCATALOGUED in index else f"\n{UNCATALOGUED}\n"
         prims.write_file("wiki/index.md",
-                         index.rstrip("\n") + "\n" + "\n".join(new_lines) + "\n")
+                         index.rstrip("\n") + "\n" + heading + "\n".join(new_lines) + "\n")
         # Derived, not narrated (ticket 14): this write has no model sentence to
         # trust, so it logs its own deterministic summary straight away.
         prims.append_log(f"Index: added missing catalog entries for {', '.join(added)}")

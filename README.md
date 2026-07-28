@@ -74,7 +74,7 @@ The wiki lives behind a pluggable Wiki Store, selected by `WIKI_BACKEND` and fix
 
   Stand up a local demo xWiki with `docker/docker-compose.yml` + `docker/setup_xwiki.py`. There's no `git diff` gate on xWiki: writes are gated by ingest approval (ADR [`0006`](docs/adr/0006-human-gated-ingest.md)) and audited/rolled back via xWiki's native page history (ADR [`0013`](docs/adr/0013-remote-review-gate.md)).
 
-If `WIKI_DIR` has an `AGENTS.md` at its root, the agent reads it and folds it into its system prompt as domain-specific guidance on top of the baked-in OKF conventions.
+If `WIKI_DIR` has an `AGENTS.md` at its root, the agent reads it and folds it into its system prompt as domain-specific guidance on top of the baked-in OKF conventions. The demo ships one at `demo/wiki/AGENTS.md` — the page-kind taxonomy (directory ↔ `type:`, titles, slugs) that OKF deliberately leaves to the producer. It is human-owned and tracked in git, so the reset scripts treat it as baseline rather than generated content: `reset_sources.py` keeps it when clearing `demo/wiki/`, and `reset_xwiki.py` re-uploads it to the space after the wipe (a space is not the repo, so it has to be pushed back). Either reset leaves it installed, so the manual flow picks it up without `setup_legacy_demo.py`.
 
 Sources can be markdown, plain text, or **`.docx`** — a Word file is converted to markdown (headings, lists, tables, bold) on read, so the agent ingests real legacy design documents rather than markdown stand-ins. See [`docs/adr/0020`](docs/adr/0020-docx-sources.md).
 

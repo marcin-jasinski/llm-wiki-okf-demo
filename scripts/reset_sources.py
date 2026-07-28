@@ -29,10 +29,12 @@ SOURCES = ROOT / "demo" / "sources"
 WIKI = ROOT / "demo" / "wiki"
 
 
-def _clear(dir_path: Path) -> None:
-    """Empty dir_path in place, creating it if missing."""
+def _clear(dir_path: Path, keep: frozenset[str] = frozenset()) -> None:
+    """Empty dir_path in place, creating it if missing. Names in `keep` survive."""
     dir_path.mkdir(parents=True, exist_ok=True)
     for child in dir_path.iterdir():
+        if child.name in keep:
+            continue
         shutil.rmtree(child) if child.is_dir() else child.unlink()
 
 
@@ -40,8 +42,13 @@ def main() -> None:
     _clear(SOURCES)
     print("cleared demo/sources/")
 
-    _clear(WIKI)
-    print("cleared demo/wiki/")
+    # AGENTS.md is the one file in the wiki that Ingest did not generate: the
+    # human-owned Wiki Conventions doc (CONTEXT.md), tracked in git and read
+    # into every Operation's system prompt. Reset means "back to baseline", and
+    # it is baseline — deleting it would silently drop the page-kind taxonomy
+    # and the next ingest would invent its own categories again.
+    _clear(WIKI, keep=frozenset({"AGENTS.md"}))
+    print("cleared demo/wiki/ (kept AGENTS.md)")
 
 
 if __name__ == "__main__":

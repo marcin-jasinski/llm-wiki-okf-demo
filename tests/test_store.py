@@ -18,12 +18,14 @@ class FakePageClient:
 
     def __init__(self):
         self.pages: dict[tuple, str] = {}
+        self.titles: dict[tuple, str] = {}
 
     def get(self, spaces, name):
         return self.pages.get((tuple(spaces), name))
 
-    def put(self, spaces, name, content):
+    def put(self, spaces, name, content, title=""):
         self.pages[(tuple(spaces), name)] = content
+        self.titles[(tuple(spaces), name)] = title or name
 
     def delete(self, spaces, name):
         self.pages.pop((tuple(spaces), name), None)
@@ -132,19 +134,34 @@ def test_link_rewrite_reversed_on_read(store):
     assert store.read("index.md") == "* [Orders](/tables/orders.md)\n"
 
 
+def test_page_title_comes_from_frontmatter(store):
+    """xWiki's page title defaulted to the slug, so `payments_oncall_runbook`
+    was the heading a reader saw and OKF `title:` only ever surfaced in
+    index.md. Falls back to the slug when there is no frontmatter title —
+    index.md and log.md have none, and the slug is right for them."""
+    store.write("runbooks/payments-oncall.md",
+                "---\ntype: Playbook\ntitle: Payments On-Call Runbook\n---\nbody\n")
+    store.write("index.md", "# Catalog\n")
+    assert store.client.titles[(("WikiDemo", "runbooks"), "payments-oncall")] \
+        == "Payments On-Call Runbook"
+    assert store.client.titles[(("WikiDemo",), "index")] == "index"
+
+
 def test_dead_link_is_stored_as_text_not_a_link(store):
     """The reported 404 (ADR 0021, amended by ADR 0024): a catalog entry for a
     page that was never written must NOT be rewritten into a confident-looking
     live URL — and must not stay a plain '.md' href either, because xWiki
     renders that as a real <a href> against the web root that 404s on click.
-    It is stored as a code span: visible, honest, not clickable, reversible."""
+    The label stays visible prose; the target rides in HTML comments, which
+    render as nothing. No <a>, no raw markdown syntax on the page."""
     store = XWikiStore(FakePageClient(), space="WikiDemo", base_url="http://localhost:8080")
     store.write("services/invoicing-api.md", "real page\n")
     store.write("index.md", "* [Real](/services/invoicing-api.md)\n"
                             "* [Ghost](/services/ghost.md)\n")
     raw = store.client.get(["WikiDemo"], "index")
     assert "http://localhost:8080/bin/view/WikiDemo/services/invoicing-api" in raw
-    assert "`[Ghost](/services/ghost.md)`" in raw  # de-linked, not promoted
+    assert "<!--okf-link:/services/ghost.md-->Ghost<!--/okf-link-->" in raw
+    assert "](/services/ghost.md)" not in raw  # no dead href reaches the renderer
     assert store.read("index.md") == ("* [Real](/services/invoicing-api.md)\n"
                                       "* [Ghost](/services/ghost.md)\n")
 
@@ -159,8 +176,8 @@ def test_dead_link_survives_a_read_write_round_trip(store):
     for _ in range(2):
         store.write("index.md", store.read("index.md"))
     assert store.read("index.md") == page
-    assert "`[Anchored](/services/ghost.md#Verification)`" in store.client.get(
-        ["WikiDemo"], "index")
+    assert ("<!--okf-link:/services/ghost.md#Verification-->Anchored<!--/okf-link-->"
+            in store.client.get(["WikiDemo"], "index"))
 
 
 def test_anchored_link_is_rewritten_and_keeps_its_fragment(store):
@@ -188,12 +205,15 @@ def test_refresh_stored_links_heals_both_directions(store):
     store.write("services/a.md", "See [b](/services/b.md).\n")
     store.write("index.md", "* [Ghost](/services/ghost.md)\n")
     store.write("services/b.md", "I exist now.\n")
-    assert "](/services/b.md)" in store.client.get(["WikiDemo", "services"], "a")
+    # b did not exist when a was written, so a's link to it was de-linked
+    assert ("<!--okf-link:/services/b.md-->b<!--/okf-link-->"
+            in store.client.get(["WikiDemo", "services"], "a"))
 
     refresh_stored_links(store)
 
     assert "/bin/view/WikiDemo/services/b" in store.client.get(["WikiDemo", "services"], "a")
-    assert "`[Ghost](/services/ghost.md)`" in store.client.get(["WikiDemo"], "index")
+    assert ("<!--okf-link:/services/ghost.md-->Ghost<!--/okf-link-->"
+            in store.client.get(["WikiDemo"], "index"))
     # content is otherwise untouched — the sweep is a link pass, not an edit
     assert store.read("services/a.md") == "See [b](/services/b.md).\n"
 

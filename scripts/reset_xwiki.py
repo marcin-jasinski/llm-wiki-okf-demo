@@ -9,6 +9,7 @@ Run:  uv run scripts/reset_xwiki.py
 
 import os
 import sys
+from pathlib import Path
 from urllib.parse import quote
 
 import httpx
@@ -47,17 +48,49 @@ def delete_page(spaces: list[str], name: str) -> None:
         r.raise_for_status()
 
 
+CONVENTIONS = Path(__file__).parent.parent / "demo" / "wiki" / "AGENTS.md"
+
+PAGE_XML = (
+    '<?xml version="1.0" encoding="UTF-8"?>'
+    '<page xmlns="http://www.xwiki.org">'
+    "<title>AGENTS</title><syntax>markdown/1.2</syntax><content>{content}</content>"
+    "</page>"
+)
+
+
+def restore_conventions() -> None:
+    """Put the Wiki Conventions doc back at the space root after the wipe.
+
+    On the local backend AGENTS.md simply survives the reset (it is a tracked
+    file in WIKI_DIR that reset_sources keeps). An xWiki space is not the repo,
+    so the same baseline has to be re-uploaded — otherwise the first Ingest
+    after a reset runs with no page-kind taxonomy and invents its own
+    categories. Written directly over REST rather than through the store: one
+    page, and spawning the MCP server for it would be silly.
+    """
+    if not CONVENTIONS.exists():
+        print(f"no {CONVENTIONS.name} to restore — skipping")
+        return
+    content = CONVENTIONS.read_text(encoding="utf-8")
+    xml = PAGE_XML.format(content=content.replace("&", "&amp;")
+                          .replace("<", "&lt;").replace(">", "&gt;"))
+    url = f"{BASE_URL}/rest/wikis/{WIKI}/spaces/{quote(SPACE, safe='')}/pages/AGENTS"
+    r = httpx.put(url, auth=AUTH, content=xml,
+                  headers={"Content-Type": "application/xml"}, timeout=30)
+    r.raise_for_status()
+    print(f"restored {SPACE}.AGENTS ({len(content)} bytes)")
+
+
 def main() -> None:
     if not (BASE_URL and SPACE and AUTH[0]):
         sys.exit("missing XWIKI_BASE_URL / XWIKI_SPACE / XWIKI_USER in .env")
     pages = list_pages(SPACE)
-    if not pages:
-        print(f"{SPACE} already empty")
-        return
     for p in pages:
         delete_page(p["spaces"], p["name"])
         print(f"deleted {'.'.join([*p['spaces'], p['name']])}")
-    print(f"reset {len(pages)} page(s) from {SPACE}")
+    print(f"reset {len(pages)} page(s) from {SPACE}" if pages
+          else f"{SPACE} already empty")
+    restore_conventions()
 
 
 if __name__ == "__main__":

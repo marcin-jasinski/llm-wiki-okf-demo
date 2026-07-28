@@ -11,11 +11,18 @@ from pathlib import Path
 from typing import List, Optional, Protocol
 from urllib.parse import quote, unquote
 
+from wikiagent import okf
 from wikiagent.okf import LINK_RE, MD_LINK_RE
 
 _ANY_LINK_RE = re.compile(r"\]\(([^)\s]+)\)")
-# A link XWikiStore de-linked on write (ADR 0024), for reversing it on read.
-_DELINKED_RE = re.compile(r"`(" + MD_LINK_RE.pattern + r")`")
+
+# A link XWikiStore de-linked on write (ADR 0024): the label stays visible text,
+# the target rides in HTML comments either side of it. xWiki's markdown passes a
+# comment through into the rendered HTML, where a browser shows nothing — so the
+# reader sees clean prose, no <a> is emitted, and `read` can still reconstruct
+# the link exactly. Verified in paragraph, list-item and table-cell context.
+_DELINK_FMT = "<!--okf-link:{href}-->{label}<!--/okf-link-->"
+_DELINKED_RE = re.compile(r"<!--okf-link:([^>]+?)-->(.*?)<!--/okf-link-->", re.S)
 
 
 def _to_xwiki_markdown(text: str) -> str:
@@ -128,7 +135,8 @@ class PageClient(Protocol):
     """
 
     def get(self, spaces: list[str], name: str) -> Optional[str]: ...
-    def put(self, spaces: list[str], name: str, content: str) -> None: ...
+    def put(self, spaces: list[str], name: str, content: str,
+            title: str = "") -> None: ...
     def delete(self, spaces: list[str], name: str) -> None: ...
     def list_all(self, spaces: list[str]) -> list[tuple[list[str], str]]: ...
 
@@ -173,13 +181,20 @@ class XWikiStore:
 
     def write(self, rel: str, content: str) -> None:
         spaces, name = self._to_ref(rel)
+        # The OKF `title:` is what a reader should see; xWiki's page title used
+        # to default to the slug, so a wiki of "payments_oncall_runbook" headings
+        # was all anyone ever saw and `title:` only surfaced in index.md. Read it
+        # before _to_xwiki_markdown fences the frontmatter. No frontmatter (or no
+        # title) falls back to the slug, which is index.md/log.md and is correct.
+        fm, _ = okf.parse_frontmatter(content)
+        title = str((fm or {}).get("title") or "").strip()
         # `| {rel}`: the page being written is about to exist, so a self-link
         # (or a link from a page to itself via the sweep) is not a dead target.
         # ponytail: one extra list_all REST call per write — single-digit page
         # counts here. Cache it on the store if a real bundle makes writes slow.
         known = set(self.walk()) | {rel}
         content = self._rewrite_links_out(_to_xwiki_markdown(content), known)
-        self.client.put(spaces, name, content)
+        self.client.put(spaces, name, content, title)
 
     def _rewrite_links_out(self, content: str, known: set[str]) -> str:
         """Point a bundle-relative `.md` cross-link at the target's live xWiki
@@ -190,30 +205,31 @@ class XWikiStore:
         link that happens to end in .md, not one of ours.
 
         Only a link whose target the store actually holds is promoted (ADR
-        0021). A link to a page the bundle does not hold is stored **as a code
-        span instead of a link** (ADR 0024): ADR 0021 left it a plain `.md`
-        href on the theory that this was "inert, which is honest", but xWiki
-        renders `](/services/x.md)` as a real <a href> resolving against the
-        web root — clickable, 404, and indistinguishable from a working link
-        until clicked, which is the outcome ADR 0021 set out to prevent. The
-        code span shows the reader the intended target as plain text and
-        reverses cleanly, so nothing is lost and OKF §5.3's forward-reference
-        survives. `agent.refresh_stored_links` re-runs this pass after an
-        Operation, so a target written later is promoted to a live link then —
-        the ordering inside a run does not decide a link's fate."""
+        0021). A link to a page the bundle does not hold keeps its **label as
+        plain visible text**, with the target carried in HTML comments either
+        side (ADR 0024): ADR 0021 left it a plain `.md` href on the theory that
+        this was "inert, which is honest", but xWiki renders `](/services/x.md)`
+        as a real <a href> resolving against the web root — clickable, 404, and
+        indistinguishable from a working link until clicked, which is the
+        outcome ADR 0021 set out to prevent. The sentence still reads normally,
+        no <a> is emitted, and `read` reconstructs the link exactly, so OKF
+        §5.3's forward-reference survives and `_dangling_note` keeps reporting
+        it. `agent.refresh_stored_links` re-runs this pass after an Operation,
+        so a target written later is promoted to a live link then — the
+        ordering inside a run does not decide a link's fate."""
         def repl(m: re.Match) -> str:
             label, href, frag = m.group(1), m.group(2), m.group(3) or ""
             if "://" in href:
                 return m.group(0)
             if href not in known:
-                return f"`{m.group(0)}`"
+                return _DELINK_FMT.format(href=f"/{href}{frag}", label=label)
             return f"[{label}]({self.page_url(href)}{frag})"
         return MD_LINK_RE.sub(repl, content)
 
     def _rewrite_links_in(self, content: str) -> str:
         """Inverse of `_rewrite_links_out`: unwrap a de-linked target back into
         a link, then map live view URLs back to bundle-relative hrefs."""
-        content = _DELINKED_RE.sub(r"\1", content)
+        content = _DELINKED_RE.sub(lambda m: f"[{m.group(2)}]({m.group(1)})", content)
         prefix = self.base_url + "/bin/view/" + quote(self.space, safe="") + "/"
         def repl(m: re.Match) -> str:
             href, _, frag = m.group(1).partition("#")
