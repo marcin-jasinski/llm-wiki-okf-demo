@@ -698,7 +698,16 @@ class Operations:
 
     def query(self, question: str, open_browser: bool = True) -> str:
         """Answer a question from the wiki. Read-only (ADR 0006)."""
-        answer = self._loop(QUERY_PROMPT, question, ["read_file", "list_dir", "grep"])
+        # required_tool: an answer that read nothing is not an answer. Weak models
+        # end the turn with no tool_calls at all — an empty string, a "the wiki
+        # doesn't contain that", or a clarifying question back at the user — and
+        # a no-tool-call turn used to read as a finished answer. Observed live on
+        # gemini-2.5-flash-lite: two of three questions answered without a single
+        # call, against a wiki that held the page. Same guard Ingest uses for
+        # write_file; read_file is Query's equivalent floor, since the prompt's
+        # first instruction is to read wiki/index.md.
+        answer = self._loop(QUERY_PROMPT, question, ["read_file", "list_dir", "grep"],
+                            required_tool="read_file")
         if open_browser and answer:
             webbrowser.open(render_answer_html(answer, self.prims.store).as_uri())
         return answer

@@ -222,7 +222,10 @@ def test_query_prompt_surfaces_supersession_to_the_model():
 
 
 def test_record_supersession_tool_not_offered_to_query_or_lint(prims):
-    client = FakeClient([msg(content="ok")])
+    client = FakeClient([  # Query must ground itself before it may answer
+        msg(tool_calls=[tool_call("read_file", {"path": "wiki/services/payments.md"})]),
+        msg(content="ok"),
+    ])
     Operations(prims, client, model="m").query("q", open_browser=False)
     names = {t["function"]["name"] for t in client.calls[0]["tools"]}
     assert "record_supersession" not in names

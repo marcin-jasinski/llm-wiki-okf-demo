@@ -106,6 +106,21 @@ def test_write_file_assumes_wiki_when_the_root_is_missing(prims, tmp_path):
         prims.write_file("AGENTS.md", "sneaky rewrite")
 
 
+def test_write_file_normalizes_tool_path_cross_links(prims, tmp_path):
+    # The model mixes the two path forms and writes in-page links as
+    # `/wiki/services/x.md`. Every consumer compares hrefs to store.walk()
+    # ("services/x.md"), so the page's links go dead and the catalog duplicates.
+    prims.write_file("wiki/index.md",
+                     "* [Payments](/wiki/services/payments.md) - p\n"
+                     "* [Invoicing](wiki/services/invoicing.md) - i\n"
+                     "* [Wikipedia](https://en.wikipedia.org/wiki/Invoice) - ext\n")
+    written = (tmp_path / "wiki" / "index.md").read_text()
+    assert "/wiki/services" not in written
+    assert "(services/payments.md)" in written  # LocalStore stores page-relative
+    assert "(services/invoicing.md)" in written
+    assert "https://en.wikipedia.org/wiki/Invoice" in written  # external untouched
+
+
 def test_write_file_agents_md_rejected(prims):
     # the wiki-conventions doc is human-owned; the agent must never rewrite it
     with pytest.raises(SandboxError):

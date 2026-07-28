@@ -81,13 +81,31 @@ def test_ingest_nudges_past_a_write_that_failed(wiki):
 
 
 def test_query_has_no_write_tool(wiki):
-    client = FakeClient([msg(content="The answer.")])
+    (wiki / "wiki" / "index.md").write_text("* [Alpha](/concepts/alpha.md)", encoding="utf-8")
+    client = FakeClient([
+        msg(tool_calls=[tool_call("read_file", {"path": "wiki/index.md"})]),
+        msg(content="The answer."),
+    ])
     answer = make_ops(wiki, client).query("what is alpha?", open_browser=False)
     assert answer == "The answer."
     names = [t["function"]["name"] for t in client.calls[0]["tools"]]
     assert "write_file" not in names
     assert "fetch_url" not in names  # scope creep vs README (only ingest fetches)
     assert "read_file" in names and "grep" in names
+
+
+def test_query_nudges_past_an_answer_that_read_nothing(wiki):
+    # Observed live: the model ends the turn with no tool_calls — a refusal, an
+    # empty string, or a question back at the user — against a wiki that holds
+    # the page. An answer grounded in nothing must not count as a finished Query.
+    (wiki / "wiki" / "index.md").write_text("* [Alpha](/concepts/alpha.md)", encoding="utf-8")
+    client = FakeClient([
+        msg(content="The wiki does not seem to contain that information."),
+        msg(tool_calls=[tool_call("read_file", {"path": "wiki/index.md"})]),
+        msg(content="Alpha is catalogued at /concepts/alpha.md."),
+    ])
+    answer = make_ops(wiki, client).query("what is alpha?", open_browser=False)
+    assert answer == "Alpha is catalogued at /concepts/alpha.md."
 
 
 def test_lint_has_write_tool(wiki):
@@ -121,7 +139,10 @@ def test_bad_tool_call_reports_error_to_llm_not_crash(wiki):
 
 def test_agents_md_folded_into_system_prompt(wiki):
     (wiki / "wiki" / "AGENTS.md").write_text("Prefer type: Recipe.", encoding="utf-8")
-    client = FakeClient([msg(content="ok")])
+    client = FakeClient([  # Query must ground itself before it may answer
+        msg(tool_calls=[tool_call("read_file", {"path": "wiki/AGENTS.md"})]),
+        msg(content="ok"),
+    ])
     make_ops(wiki, client).query("q", open_browser=False)
     system = client.calls[0]["messages"][0]
     assert system["role"] == "system"
