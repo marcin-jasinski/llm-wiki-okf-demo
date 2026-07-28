@@ -8,6 +8,7 @@ import wikiagent.repl as repl
 from wikiagent.repl import (
     PROMPT,
     SAVE_PROMPT,
+    maybe_prompt_apply,
     maybe_prompt_save,
     maybe_prompt_supersede,
     new_files,
@@ -111,3 +112,33 @@ def test_maybe_prompt_supersede_skips_on_no(monkeypatch):
                              apply_pending_supersessions=lambda: calls.append(1))
     maybe_prompt_supersede(router)
     assert calls == []
+
+
+def test_maybe_prompt_supersede_forgets_declined_proposal(monkeypatch):
+    # "n" must not leave the proposal queued: the queue outlives the turn, so a
+    # kept-on-decline proposal re-prompts after every later command forever.
+    monkeypatch.setattr("builtins.input", lambda prompt: "n")
+    router = SimpleNamespace(pending_supersessions=[{"old_page": "x.md"}],
+                             apply_pending_supersessions=lambda: "unused")
+    maybe_prompt_supersede(router)
+    assert router.pending_supersessions == []
+    maybe_prompt_supersede(router)  # second turn: no input() left to consume
+
+
+def test_maybe_prompt_apply_skips_when_verification_produced_nothing(monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda prompt: (_ for _ in ()).throw(
+        AssertionError("input() should not be called")))
+    maybe_prompt_apply(SimpleNamespace(pending_records=[
+        {"page": "a.md", "error": "Verify's JSON record could not be parsed"},
+        {"page": "b.md", "findings": []},
+    ]))
+
+
+def test_maybe_prompt_apply_asks_when_a_record_has_findings(monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    router = SimpleNamespace(
+        pending_records=[{"page": "a.md", "error": "boom"},
+                         {"page": "b.md", "findings": [{"outcome": "confirmed"}]}],
+        apply_pending_records=lambda: "applied verification to 1 page(s): b.md")
+    maybe_prompt_apply(router)
+    assert "applied verification" in capsys.readouterr().out

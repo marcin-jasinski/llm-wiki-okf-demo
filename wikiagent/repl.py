@@ -75,7 +75,12 @@ def maybe_prompt_apply(router: Router) -> None:
     construction (ADR 0018) — the model never writes, and this is the one place
     a human decides its findings become part of the wiki.
     """
-    if router.pending_records and _ask(APPLY_PROMPT):
+    # Only ask about records that would actually land something: a failed or
+    # finding-less verification is skipped by apply_pending_records anyway, so
+    # prompting for it just asks the human to authorize a no-op.
+    if not any(r.get("findings") and not r.get("error") for r in router.pending_records):
+        return
+    if _ask(APPLY_PROMPT):
         print(router.apply_pending_records())
 
 
@@ -87,8 +92,15 @@ def maybe_prompt_supersede(router: Router) -> None:
     one place a human decides an already-published page gets structurally
     edited.
     """
-    if router.pending_supersessions and _ask(SUPERSEDE_PROMPT):
+    if not router.pending_supersessions:
+        return
+    if _ask(SUPERSEDE_PROMPT):
         print(router.apply_pending_supersessions())
+    else:
+        # "n" is an answer, not a deferral. The queue survives across turns by
+        # design (a watcher ingest can fill it outside handle()), so without
+        # this a declined proposal re-asks on every single turn forever.
+        router.pending_supersessions = []
 
 
 def main():
