@@ -28,6 +28,14 @@ CONFORMANCE_EXEMPT = RESERVED | {"AGENTS.md"}
 # sit outside the match and survive verbatim.
 LINK_RE = re.compile(r"\]\(/?([^)\s#]+\.md)(?=[)#])")
 
+# The same links, matched WHOLE — label included — for the one caller that must
+# rewrite a link into something that is not a link (XWikiStore de-links a target
+# the bundle does not hold, ADR 0024). LINK_RE starts at "](" and so cannot see
+# the label. Groups: (label, href, fragment-or-None). Kept separate rather than
+# folded into LINK_RE because two callers rely on `LINK_RE.findall` yielding bare
+# href strings, which a second capture group would turn into tuples.
+MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(/?([^)\s#]+\.md)(#[^)\s]*)?\)")
+
 
 def clean_frontmatter(text: str) -> str:
     """Sanitize a leading OKF frontmatter block against stray tabs/spaces that

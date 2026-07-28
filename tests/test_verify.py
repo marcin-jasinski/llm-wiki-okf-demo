@@ -56,9 +56,13 @@ def test_reads_code_root(prims):
     assert "PaymentService" in prims.read_file("code/PaymentService.java")
 
 
-def test_write_file_cannot_reach_code_root(prims):
-    with pytest.raises(SandboxError):
-        prims.write_file("code/PaymentService.java", "hacked")
+def test_write_file_cannot_reach_code_root(prims, tmp_path):
+    # A rootless/read-only-rooted write is redirected INTO the wiki rather than
+    # rejected (ADR 0024) — the guarantee that matters is that the code checkout
+    # on disk is untouched, not that an error was raised.
+    prims.write_file("code/PaymentService.java", "hacked")
+    assert (tmp_path / "code" / "PaymentService.java").read_text() == "class PaymentService {}\n"
+    assert (tmp_path / "wiki" / "code" / "PaymentService.java").read_text() == "hacked"
 
 
 def test_grep_searches_code_root(prims):

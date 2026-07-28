@@ -87,9 +87,22 @@ class Primitives:
         return self._read_local(self._local_dir(root) / rel)
 
     def write_file(self, path: str, content: str) -> str:
-        root, rel = _split(path)
-        if root != "wiki" or not rel:
-            raise SandboxError("write_file is only allowed inside wiki/")
+        # Assume wiki/ when the path carries no writable root. The system prompt
+        # teaches bundle-relative paths ("services/x.md") for every other purpose,
+        # so models routinely pass one here — and `sources/` is BOTH an OKF
+        # subdirectory kind and a read-only root, so the rejection read as "source
+        # summaries aren't writable" rather than "you forgot a prefix". Observed
+        # live: three consecutive Ingests wrote nothing while narrating 13 created
+        # pages, ignoring the error text each time. Writes are only ever legal
+        # under wiki/, so a missing or read-only root is unambiguous, and the
+        # read-only trees stay untouched either way (this redirects INTO the wiki,
+        # it does not write to sources/ or code/).
+        norm = path.replace("\\", "/").strip("/")
+        if norm.split("/")[0] != "wiki":
+            path = "wiki/" + norm
+        _, rel = _split(path)
+        if not rel:
+            raise SandboxError("write_file needs a path inside wiki/")
         if rel == "AGENTS.md":
             raise SandboxError("wiki/AGENTS.md is read-only (wiki-conventions doc)")
         if rel == "log.md":

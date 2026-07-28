@@ -2,7 +2,7 @@
 
 Labels: wayfinder:map
 Status: open (charted 2026-07-27)
-Children: issues/01 … issues/14
+Children: issues/01 … issues/15
 
 ## Destination
 
@@ -31,7 +31,7 @@ immediately invalidates).
   rebuild it. Read that map's Decisions-so-far before starting any ticket here; its gotcha
   notes were the most reused part of that tracker.
 - Specs in-repo: `docs/concepts/okf_spec.md` (OKF v0.1), `docs/concepts/llm-wiki.md`.
-  Vocabulary: `CONTEXT.md`. Decisions: `docs/adr/0001–0020` (next free number: **0021**).
+  Vocabulary: `CONTEXT.md`. Decisions: `docs/adr/0001–0024` (next free number: **0025**).
 - New architecture-shaping decisions become ADRs. Use /domain-modeling; add new vocabulary
   to `CONTEXT.md`.
 - Skills per ticket type: /research, /grilling, /domain-modeling, /prototype, /tdd on build

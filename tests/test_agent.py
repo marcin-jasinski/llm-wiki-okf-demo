@@ -62,6 +62,24 @@ def test_ingest_nudges_past_narration_without_a_write(wiki):
     assert (wiki / "wiki" / "concepts" / "alpha.md").exists()
 
 
+def test_ingest_nudges_past_a_write_that_failed(wiki):
+    # The phantom-page bug (ADR 0024): the model DID call write_file, the call
+    # was rejected, and it closed with a confident success report. A rejected
+    # call must not satisfy required_tool.
+    client = FakeClient([
+        msg(tool_calls=[tool_call("write_file", {
+            "path": "wiki/log.md", "content": "nope"})]),   # append-only -> error
+        msg(content="I have created concepts/alpha.md."),   # the lie
+        msg(tool_calls=[tool_call("write_file", {
+            "path": "wiki/concepts/alpha.md",
+            "content": "---\ntype: Concept\n---\nalpha\n"})]),
+        msg(content="Ingested a.txt into 1 page."),
+    ])
+    result = make_ops(wiki, client).ingest("sources/a.txt")
+    assert result.startswith("Ingested a.txt into 1 page.")
+    assert (wiki / "wiki" / "concepts" / "alpha.md").exists()
+
+
 def test_query_has_no_write_tool(wiki):
     client = FakeClient([msg(content="The answer.")])
     answer = make_ops(wiki, client).query("what is alpha?", open_browser=False)
@@ -92,7 +110,7 @@ def test_lint_feeds_conformance_problems_into_prompt(wiki):
 
 def test_bad_tool_call_reports_error_to_llm_not_crash(wiki):
     client = FakeClient([
-        msg(tool_calls=[tool_call("write_file", {"path": "sources/a.txt", "content": "x"})]),
+        msg(tool_calls=[tool_call("write_file", {"path": "wiki/../a.txt", "content": "x"})]),
         msg(content="Understood, cannot write there."),
     ])
     result = make_ops(wiki, client).lint()

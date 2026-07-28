@@ -84,9 +84,26 @@ def test_write_file_index_allows_growth_and_rewording(prims):
     assert "orders.md" in content and "invoices.md" in content
 
 
-def test_write_file_into_sources_rejected(prims):
+def test_write_file_into_sources_cannot_touch_the_raw_source(prims, tmp_path):
+    # `sources/` is both a read-only tool root and an OKF subdirectory kind, and
+    # the model means the latter. The write lands in the wiki (ADR 0024); the raw
+    # source tree stays untouched, which is the sandbox guarantee that matters.
+    prims.write_file("sources/notes.txt", "overwrite attempt")
+    assert (tmp_path / "sources" / "notes.txt").read_text() == "raw source material"
+    assert (tmp_path / "wiki" / "sources" / "notes.txt").read_text() == "overwrite attempt"
+
+
+def test_write_file_assumes_wiki_when_the_root_is_missing(prims, tmp_path):
+    # The phantom-page bug: the prompt teaches "services/x.md", write_file wanted
+    # "wiki/services/x.md", every call errored and the model narrated success.
+    assert prims.write_file("services/payments.md", "---\ntype: Concept\n---\nhi\n") \
+        == "wrote wiki/services/payments.md"
+    assert (tmp_path / "wiki" / "services" / "payments.md").exists()
+    # reserved-name and read-only guards still apply to the assumed path
     with pytest.raises(SandboxError):
-        prims.write_file("sources/notes.txt", "overwrite attempt")
+        prims.write_file("log.md", "anything")
+    with pytest.raises(SandboxError):
+        prims.write_file("AGENTS.md", "sneaky rewrite")
 
 
 def test_write_file_agents_md_rejected(prims):
@@ -101,6 +118,9 @@ def test_path_traversal_rejected(prims):
             prims.read_file(bad)
     with pytest.raises(SandboxError):
         prims.write_file("wiki/../outside.md", "x")
+    # the assumed-wiki/ redirect must not become an escape hatch
+    with pytest.raises(SandboxError):
+        prims.write_file("../outside.md", "x")
 
 
 def test_unknown_root_rejected(prims):

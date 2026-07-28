@@ -11,9 +11,11 @@ from pathlib import Path
 from typing import List, Optional, Protocol
 from urllib.parse import quote, unquote
 
-from wikiagent.okf import LINK_RE
+from wikiagent.okf import LINK_RE, MD_LINK_RE
 
 _ANY_LINK_RE = re.compile(r"\]\(([^)\s]+)\)")
+# A link XWikiStore de-linked on write (ADR 0024), for reversing it on read.
+_DELINKED_RE = re.compile(r"`(" + MD_LINK_RE.pattern + r")`")
 
 
 def _to_xwiki_markdown(text: str) -> str:
@@ -188,20 +190,30 @@ class XWikiStore:
         link that happens to end in .md, not one of ours.
 
         Only a link whose target the store actually holds is promoted (ADR
-        0021). A forward-reference to a page that was never written stays a
-        plain `.md` href: inert, which is honest, instead of a confident live
-        URL that 404s. `agent.refresh_stored_links` re-runs this pass after an
-        Operation, so a forward-reference that got written later is promoted
-        then — the ordering inside a run does not decide a link's fate."""
+        0021). A link to a page the bundle does not hold is stored **as a code
+        span instead of a link** (ADR 0024): ADR 0021 left it a plain `.md`
+        href on the theory that this was "inert, which is honest", but xWiki
+        renders `](/services/x.md)` as a real <a href> resolving against the
+        web root — clickable, 404, and indistinguishable from a working link
+        until clicked, which is the outcome ADR 0021 set out to prevent. The
+        code span shows the reader the intended target as plain text and
+        reverses cleanly, so nothing is lost and OKF §5.3's forward-reference
+        survives. `agent.refresh_stored_links` re-runs this pass after an
+        Operation, so a target written later is promoted to a live link then —
+        the ordering inside a run does not decide a link's fate."""
         def repl(m: re.Match) -> str:
-            href = m.group(1)
-            if "://" in href or href not in known:
+            label, href, frag = m.group(1), m.group(2), m.group(3) or ""
+            if "://" in href:
                 return m.group(0)
-            return f"]({self.page_url(href)}"
-        return LINK_RE.sub(repl, content)
+            if href not in known:
+                return f"`{m.group(0)}`"
+            return f"[{label}]({self.page_url(href)}{frag})"
+        return MD_LINK_RE.sub(repl, content)
 
     def _rewrite_links_in(self, content: str) -> str:
-        """Inverse of `_rewrite_links_out`."""
+        """Inverse of `_rewrite_links_out`: unwrap a de-linked target back into
+        a link, then map live view URLs back to bundle-relative hrefs."""
+        content = _DELINKED_RE.sub(r"\1", content)
         prefix = self.base_url + "/bin/view/" + quote(self.space, safe="") + "/"
         def repl(m: re.Match) -> str:
             href, _, frag = m.group(1).partition("#")

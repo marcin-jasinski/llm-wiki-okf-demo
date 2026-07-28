@@ -1,5 +1,12 @@
 # Stored cross-links are relative on disk, promoted only when the target exists, and refreshed after every Operation (amends 0015, 0017)
 
+> **Amended by [ADR 0024](0024-write-path-assumes-wiki-and-dead-links-are-not-links.md).**
+> §1's "inert, which is honest" was wrong: xWiki renders an unpromoted `](/services/x.md)`
+> as a real clickable `<a href>` that 404s. `XWikiStore` now stores a dangling target as a
+> code span instead of a link. §1's *diagnosis* — that the model narrated pages it never
+> wrote — was also only half the story; the model was calling `write_file` and being
+> rejected, which ADR 0024 fixes at the source.
+
 [ADR 0017](0017-xwiki-stored-link-rewriting.md) made stored cross-links clickable on xWiki by
 rewriting each bundle-relative `.md` href to the target's live view URL. A live run against
 the demo instance found it still 404s, for three separate reasons — one of which ADR 0017

@@ -93,7 +93,10 @@ TOOL_SPECS = {
     ),
     "write_file": tool_spec(
         "write_file",
-        "Create or overwrite a file. Only wiki/ paths are writable.",
+        "Create or overwrite a wiki page. `path` is a TOOL path and must start with "
+        "wiki/ — e.g. wiki/services/payments.md, not services/payments.md. (A path "
+        "without it is assumed to mean wiki/, but pass it.) This is a different form "
+        "from the bundle-relative `/services/payments.md` used INSIDE page links.",
         {"path": STR, "content": STR},
         ["path", "content"],
     ),
@@ -156,6 +159,11 @@ in a subdirectory named for their kind (e.g. `services/`, `runbooks/`, `incident
 becomes its own nested space (ADR 0012), so this is what keeps the wiki a browsable \
 catalogue there instead of one flat space. `index.md` and `log.md` are reserved names — \
 never use them for concepts, and they stay at the wiki root.
+- Two path forms, do not mix them: INSIDE a page, links are bundle-relative \
+(`[Payments](/services/payments.md)`). In a TOOL argument, the same page is \
+`wiki/services/payments.md` — read_file, write_file and list_dir all take the `wiki/` \
+prefix. `sources/` means the read-only raw-source tree as a tool path, but a wiki \
+subdirectory inside a link, which is why the prefix matters most there.
 Explore before writing: read wiki/index.md (and grep) to find existing pages to update and \
 link, rather than duplicating them."""
 
@@ -293,8 +301,10 @@ def run_tool_loop(client, model: str, messages: list, tools: list, dispatch,
                 return m.content or ""
             messages.append({
                 "role": "user",
-                "content": f"You described the next step but did not call {required_tool}. "
-                           "The task is not done — call it now instead of describing it.",
+                "content": f"The task is not done: no {required_tool} call has succeeded "
+                           "yet. Call it now instead of describing it — and if an earlier "
+                           "call returned an `error:` result, read that error and fix the "
+                           "arguments rather than repeating them.",
             })
             continue
         messages.append(
@@ -315,13 +325,18 @@ def run_tool_loop(client, model: str, messages: list, tools: list, dispatch,
             }
         )
         for c in m.tool_calls:
-            if c.function.name == required_tool:
-                required_tool_called = True
             # stderr: stdout belongs to the MCP stdio transport in mcp_server.py
             print(
                 f"  [{c.function.name}] {c.function.arguments[:120]}", file=sys.stderr
             )
             result = dispatch(c.function.name, parse_loose_json(c.function.arguments))
+            # Satisfied by a call that SUCCEEDED, not one that was merely made:
+            # a model that calls write_file, gets a sandbox error, and closes with
+            # a success report is the same phantom-page failure this guard exists
+            # to catch — it just arrives via a rejected call instead of no call.
+            # `error: ` is _dispatch's uniform prefix for every failed tool.
+            if c.function.name == required_tool and not result.startswith("error:"):
+                required_tool_called = True
             messages.append({"role": "tool", "tool_call_id": c.id, "content": result})
     # Leave `messages` ending on an assistant turn, not a tool result, so the
     # Router's persistent history stays a valid conversation.
@@ -714,8 +729,12 @@ class Operations:
         rel = path.replace("\\", "/").strip("/").removeprefix("wiki/")
         try:
             old = self.prims.store.read(rel)
-        except (FileNotFoundError, OSError):
-            return ""  # new page — nothing to preserve
+        except (FileNotFoundError, OSError, ValueError):
+            # Best-effort "is there an old version to preserve?" — never a path
+            # check. An illegal path (traversal -> ValueError from the store)
+            # must fall through to write_file, whose sandbox reports it to the
+            # model as an `error:` result; raising here killed the Operation.
+            return ""  # new page or unreadable — nothing to preserve
         # ponytail: 0.9 tolerates whitespace/reflow noise while still catching a
         # real deletion; tighten to 1.0 if reflow proves not to happen in practice.
         if len(content.strip()) < len(old.strip()) * 0.9:

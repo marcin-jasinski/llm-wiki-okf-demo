@@ -132,19 +132,35 @@ def test_link_rewrite_reversed_on_read(store):
     assert store.read("index.md") == "* [Orders](/tables/orders.md)\n"
 
 
-def test_dead_link_is_not_promoted_to_a_live_url(store):
-    """The reported 404 (ADR 0021): a catalog entry for a page that was never
-    written must NOT be rewritten into a confident-looking live URL. It stays a
-    plain '.md' href — inert, which is honest."""
+def test_dead_link_is_stored_as_text_not_a_link(store):
+    """The reported 404 (ADR 0021, amended by ADR 0024): a catalog entry for a
+    page that was never written must NOT be rewritten into a confident-looking
+    live URL — and must not stay a plain '.md' href either, because xWiki
+    renders that as a real <a href> against the web root that 404s on click.
+    It is stored as a code span: visible, honest, not clickable, reversible."""
     store = XWikiStore(FakePageClient(), space="WikiDemo", base_url="http://localhost:8080")
     store.write("services/invoicing-api.md", "real page\n")
     store.write("index.md", "* [Real](/services/invoicing-api.md)\n"
                             "* [Ghost](/services/ghost.md)\n")
     raw = store.client.get(["WikiDemo"], "index")
     assert "http://localhost:8080/bin/view/WikiDemo/services/invoicing-api" in raw
-    assert "](/services/ghost.md)" in raw  # untouched, not promoted
+    assert "`[Ghost](/services/ghost.md)`" in raw  # de-linked, not promoted
     assert store.read("index.md") == ("* [Real](/services/invoicing-api.md)\n"
                                       "* [Ghost](/services/ghost.md)\n")
+
+
+def test_dead_link_survives_a_read_write_round_trip(store):
+    """The de-link has to be reversible, or `refresh_stored_links` (read+write
+    every page) would erase the forward-reference OKF §5.3 allows — and with it
+    the evidence that a phantom page was ever narrated."""
+    store = XWikiStore(FakePageClient(), space="WikiDemo", base_url="http://localhost:8080")
+    page = "See [Ghost](/services/ghost.md) and [Anchored](/services/ghost.md#Verification).\n"
+    store.write("index.md", page)
+    for _ in range(2):
+        store.write("index.md", store.read("index.md"))
+    assert store.read("index.md") == page
+    assert "`[Anchored](/services/ghost.md#Verification)`" in store.client.get(
+        ["WikiDemo"], "index")
 
 
 def test_anchored_link_is_rewritten_and_keeps_its_fragment(store):
@@ -177,7 +193,7 @@ def test_refresh_stored_links_heals_both_directions(store):
     refresh_stored_links(store)
 
     assert "/bin/view/WikiDemo/services/b" in store.client.get(["WikiDemo", "services"], "a")
-    assert "](/services/ghost.md)" in store.client.get(["WikiDemo"], "index")
+    assert "`[Ghost](/services/ghost.md)`" in store.client.get(["WikiDemo"], "index")
     # content is otherwise untouched — the sweep is a link pass, not an edit
     assert store.read("services/a.md") == "See [b](/services/b.md).\n"
 
