@@ -598,19 +598,35 @@ def _dangling_note(dangling: list[str]) -> str:
 
 
 def _rewrite_links(text: str, store, known: set[str], mirror_dir: Path) -> str:
-    """Point each cross-link at something clickable (ADR 0015): the page's live
-    URL if the store has one (xWiki), else its rendered sibling under mirror_dir.
-    Links to pages the store doesn't have (not-yet-written concepts, allowed by
-    the OKF convention) keep their original bundle-relative href — still an inert
-    link once rendered, same as before this change; there's nothing to point at yet.
+    """Point each cross-link at something the reader can actually follow (ADR
+    0015), and never at anything else.
+
+    A page the bundle holds gets exactly one form, decided by the backend: its
+    live wiki URL when the store has one (xWiki), otherwise its rendered sibling
+    under mirror_dir (local disk). Never a mix of the two.
+
+    A target the bundle does NOT hold is de-linked — the label stays as visible
+    text and no <a> is emitted. It used to keep its raw bundle-relative href on
+    the theory that this was "inert once rendered", and that is simply not true:
+    the answer is opened as a file:// page, so `href="/svc/ghost.md"` resolves
+    against the filesystem root and the browser tries to open a .md that is not
+    there. That is the same wrong reasoning ADR 0024 already overturned for the
+    stored xWiki form — clickable, broken, and indistinguishable from a working
+    link until clicked. This surface just never got the fix. The dangling target
+    is still reported by name (`_dangling_note`), which is where a human is
+    meant to learn about it.
     """
     def repl(m: re.Match) -> str:
-        rel = m.group(1)
+        label, rel, frag = m.group(1), m.group(2), m.group(3) or ""
+        if "://" in rel:
+            return m.group(0)  # an external citation that ends .md, not one of ours
         if rel not in known:
-            return m.group(0)
+            return label
         url = store.page_url(rel) or (mirror_dir / (rel[:-3] + ".html")).as_uri()
-        return f"]({url}"  # no ')': LINK_RE stops before it, and any #fragment
-    return okf.LINK_RE.sub(repl, text)
+        return f"[{label}]({url}{frag})"
+    # normalize_links first: a model citing an existing page with the tool-path
+    # prefix (`/wiki/svc/x.md`) would otherwise miss `known` and be de-linked.
+    return okf.MD_LINK_RE.sub(repl, okf.normalize_links(text))
 
 
 def _render_page(md_text: str, store, known: set[str], mirror_dir: Path, out_path: Path) -> None:

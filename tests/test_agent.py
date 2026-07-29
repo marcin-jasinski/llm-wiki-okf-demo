@@ -325,12 +325,19 @@ def test_render_answer_html_multi_hop_links_resolve(tmp_path):
     assert "End of the chain." in c_html.read_text(encoding="utf-8")
 
 
-def test_render_answer_html_leaves_not_yet_written_link_alone(tmp_path):
+def test_render_answer_html_delinks_a_not_yet_written_page(tmp_path):
+    # This used to assert the href was kept verbatim, on the theory that an
+    # unresolved bundle-relative link is "inert once rendered". It is not: the
+    # answer opens as a file:// page, so href="/concepts/ghost.md" resolves
+    # against the filesystem root and the browser tries to open a .md that is
+    # not there — clickable, broken, indistinguishable from a working link until
+    # clicked. Same reasoning ADR 0024 applied to the stored xWiki form.
     store = LocalStore(tmp_path)
     out = render_answer_html("See [Ghost](/concepts/ghost.md).", store)
     html = out.read_text(encoding="utf-8")
-    # unresolved link keeps its original, still-inert href verbatim — not rewritten
-    assert 'href="/concepts/ghost.md"' in html
+    assert "Ghost" in html          # the label stays readable
+    assert "ghost.md" not in html   # but nothing clickable points nowhere
+    assert "<a " not in html
 
 
 def test_render_answer_html_uses_live_url_for_xwiki_backend(tmp_path):
@@ -441,3 +448,66 @@ def test_model_cannot_call_a_primitives_method_that_is_not_a_tool(wiki):
     ops.prims._writes = ["concepts/alpha.md"]
     ops._loop("p", "u", ["read_file"])
     assert ops.prims._writes == ["concepts/alpha.md"]
+
+
+# --- one link form per backend, never a mix (user report) ---
+
+def _hrefs(html: str) -> list[str]:
+    import re as _re
+    return _re.findall(r'href="([^"]+)"', html)
+
+
+def test_local_backend_links_are_all_filesystem_html(tmp_path):
+    store = LocalStore(tmp_path)
+    store.write("svc/ledger.md", "---\ntype: Concept\n---\n\nThe ledger.\n")
+    store.write("svc/other.md", "---\ntype: Concept\n---\n\nOther.\n")
+    html = render_answer_html(
+        "[A](/svc/ledger.md) and [B](/svc/other.md).", store
+    ).read_text(encoding="utf-8")
+    hrefs = _hrefs(html)
+    assert len(hrefs) == 2
+    assert all(h.startswith("file:///") and h.endswith(".html") for h in hrefs)
+
+
+def test_xwiki_backend_links_are_all_wiki_urls(tmp_path):
+    store = FakeUrlStore({"svc/ledger.md": "---\ntype: Concept\n---\n\nThe ledger.\n",
+                          "svc/other.md": "---\ntype: Concept\n---\n\nOther.\n"})
+    html = render_answer_html(
+        "[A](/svc/ledger.md) and [B](/svc/other.md).", store
+    ).read_text(encoding="utf-8")
+    hrefs = _hrefs(html)
+    assert len(hrefs) == 2
+    assert all(h.startswith("https://xwiki.example/bin/view/") for h in hrefs)
+    assert not any(h.endswith(".md") for h in hrefs)
+
+
+def test_tool_path_prefixed_link_to_a_real_page_still_resolves(tmp_path):
+    # A Query answer is rendered without ever going through write_file, so the
+    # write-time tool-path fixup never saw it: `/wiki/svc/ledger.md` missed the
+    # known-pages set and rendered as a dead file:///wiki/...md href.
+    store = LocalStore(tmp_path)
+    store.write("svc/ledger.md", "---\ntype: Concept\n---\n\nThe ledger.\n")
+    html = render_answer_html("See [Ledger](/wiki/svc/ledger.md).",
+                              store).read_text(encoding="utf-8")
+    hrefs = _hrefs(html)
+    assert hrefs and hrefs[0].endswith("svc/ledger.html")
+    assert not any(h.endswith(".md") for h in hrefs)
+
+
+def test_external_citation_link_ending_in_md_is_left_alone(tmp_path):
+    # OKF asks for external sources under `# Citations`; one that happens to end
+    # in .md must not be de-linked as though it were a missing wiki page.
+    store = LocalStore(tmp_path)
+    html = render_answer_html("See [the spec](https://example.com/okf/spec.md).",
+                              store).read_text(encoding="utf-8")
+    assert _hrefs(html) == ["https://example.com/okf/spec.md"]
+
+
+def test_no_rendered_answer_link_ever_points_at_a_markdown_file(tmp_path):
+    store = LocalStore(tmp_path)
+    store.write("svc/ledger.md", "---\ntype: Concept\n---\n\nSee [G](/svc/gone.md).\n")
+    answer = ("[Known](/svc/ledger.md) [Missing](/svc/gone.md) "
+              "[Prefixed](/wiki/svc/ledger.md) [Anchored](/svc/ledger.md#Verification)")
+    html = render_answer_html(answer, store).read_text(encoding="utf-8")
+    internal = [h for h in _hrefs(html) if "://" not in h or h.startswith("file://")]
+    assert internal and not any(h.split("#")[0].endswith(".md") for h in internal)

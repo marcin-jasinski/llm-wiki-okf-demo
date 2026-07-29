@@ -36,6 +36,25 @@ LINK_RE = re.compile(r"\]\(/?([^)\s#]+\.md)(?=[)#])")
 # href strings, which a second capture group would turn into tuples.
 MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(/?([^)\s#]+\.md)(#[^)\s]*)?\)")
 
+# A cross-link written with the TOOL path form instead of the bundle-relative
+# one (`](/wiki/services/x.md)` for `](/services/x.md)`). The distinction is
+# spelled out in OKF_CONVENTIONS and models still mix it up — and every consumer
+# compares hrefs against `store.walk()`, which yields `services/x.md`, so the
+# mismatch is silent and total: the page is treated as one the bundle does not
+# hold even though it is right there.
+_TOOL_PATH_LINK_RE = re.compile(r"\]\(/?wiki/")
+
+
+def normalize_links(text: str) -> str:
+    """Rewrite tool-path cross-links into the bundle-relative form.
+
+    Applied at every point model-authored markdown enters the system: on write
+    (so storage is canonical) AND on render (a Query answer is displayed without
+    ever being written, so the write-time fixup never saw it — which made a link
+    to a page that exists render as a dead `file:///wiki/...md` href).
+    """
+    return _TOOL_PATH_LINK_RE.sub("](/", text)
+
 
 def _dump_frontmatter(fm: dict) -> str:
     """YAML for a frontmatter block, on one line per value.

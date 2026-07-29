@@ -15,7 +15,7 @@ from pathlib import Path
 import httpx
 
 from wikiagent.docx_reader import UNREADABLE, docx_to_markdown
-from wikiagent.okf import LINK_RE, clean_frontmatter
+from wikiagent.okf import LINK_RE, clean_frontmatter, normalize_links
 
 
 class SandboxError(Exception):
@@ -29,18 +29,6 @@ READ_ONLY_ROOTS = ("sources", "code")
 # so — silent truncation would let the model reason from a partial view it
 # believes is complete (the failure ADR 0018 exists to prevent, in miniature).
 GREP_MAX_HITS = 200
-
-# A cross-link written with the TOOL path form instead of the bundle-relative one
-# (`](/wiki/services/x.md)` for `](/services/x.md)`). The distinction is spelled
-# out in OKF_CONVENTIONS and models still mix it up — and every consumer compares
-# hrefs against `store.walk()`, which yields `services/x.md`, so the mismatch is
-# silent and total: XWikiStore de-links the target (it looks unknown), the reader
-# gets plain text instead of a link, `_dangling_note` reports a page that exists
-# as missing, and `ensure_index_entries` re-appends an already-catalogued page
-# under "Uncatalogued". Normalized at the single choke point every wiki write
-# goes through, next to the tool-path fixup below, for the same reason.
-_TOOL_PATH_LINK_RE = re.compile(r"\]\(/?wiki/")
-
 
 def _split(path: str) -> tuple[str, str]:
     """Validate a virtual path and split into (root, relpath)."""
@@ -120,7 +108,9 @@ class Primitives:
             raise SandboxError("wiki/log.md is append-only — use the append_log tool")
         if rel == "index.md":
             self._check_index_keeps_links(content)
-        content = _TOOL_PATH_LINK_RE.sub("](/", content)
+        # Normalized at the single choke point every wiki write goes through
+        # (the render path applies the same fixup — see okf.normalize_links).
+        content = normalize_links(content)
         self.store.write(rel, clean_frontmatter(content))
         self._writes.append(rel)
         return f"wrote {path}"
