@@ -206,8 +206,15 @@ def _code_excerpt(code_dir: Path | None, citation: str) -> str:
     # those paths are relative TO, one level below the "code/" prefix.
     rel_path, line = m.group(1).removeprefix("code/"), int(m.group(2))
     try:
-        text = (Path(code_dir) / rel_path).read_text(encoding="utf-8")
-    except OSError:
+        # The citation is model output, so it is a path the sandbox has to check
+        # like any other: `code/../../secrets.env:1` resolves outside the Code
+        # Root, and this is the one read that does not go through Primitives.
+        root = Path(code_dir).resolve()
+        target = (root / rel_path).resolve()
+        if target != root and root not in target.parents:
+            return "    (excerpt unavailable — citation points outside code/)\n"
+        text = target.read_text(encoding="utf-8")
+    except (OSError, ValueError):
         return "    (excerpt unavailable — line not found)\n"
     src_lines = text.splitlines()
     if not (1 <= line <= len(src_lines)):

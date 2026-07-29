@@ -152,6 +152,7 @@ class XWikiStore:
         self.client = client
         self.space = space
         self.base_url = base_url.rstrip("/")
+        self._walk_cache: Optional[List[str]] = None
 
     def page_url(self, rel: str) -> Optional[str]:
         """Live xWiki view URL for a page (ADR 0012's path<->space mapping, ADR 0015)."""
@@ -190,11 +191,12 @@ class XWikiStore:
         title = str((fm or {}).get("title") or "").strip()
         # `| {rel}`: the page being written is about to exist, so a self-link
         # (or a link from a page to itself via the sweep) is not a dead target.
-        # ponytail: one extra list_all REST call per write — single-digit page
-        # counts here. Cache it on the store if a real bundle makes writes slow.
-        known = set(self.walk()) | {rel}
-        content = self._rewrite_links_out(_to_xwiki_markdown(content), known)
+        existing = self.walk()
+        content = self._rewrite_links_out(_to_xwiki_markdown(content),
+                                          set(existing) | {rel})
         self.client.put(spaces, name, content, title)
+        if rel not in existing:
+            self._walk_cache = None  # a new page changes what links resolve
 
     def _rewrite_links_out(self, content: str, known: set[str]) -> str:
         """Point a bundle-relative `.md` cross-link at the target's live xWiki
@@ -240,8 +242,24 @@ class XWikiStore:
         return _ANY_LINK_RE.sub(repl, content)
 
     def walk(self) -> List[str]:
-        return sorted(self._from_ref(sp, name)
-                      for sp, name in self.client.list_all([self.space]))
+        """The page list, cached until a write creates a page.
+
+        `walk()` is one REST round-trip listing the whole space, and `write()`
+        needs it to decide which cross-links resolve — so re-fetching per write
+        made `refresh_stored_links` (a read+write of every page after every
+        Operation) cost O(pages) redundant listings on top of its O(pages)
+        reads and writes. Invalidated by any write of a page not already in the
+        list, which is the only thing that can change what a link resolves to.
+
+        ponytail: process-local, so a page created in xWiki's own UI mid-session
+        stays invisible until the next new-page write. Drop the cache if
+        concurrent external editing ever becomes a real workflow.
+        """
+        if self._walk_cache is None:
+            self._walk_cache = sorted(
+                self._from_ref(sp, name)
+                for sp, name in self.client.list_all([self.space]))
+        return self._walk_cache
 
     def list(self, rel: str = "") -> list[str]:
         """One level, matching LocalStore: names, subdirs with a '/' suffix."""

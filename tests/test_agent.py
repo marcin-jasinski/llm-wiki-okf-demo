@@ -6,15 +6,17 @@ AGENTS.md is folded into the system prompt when present.
 """
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from wikiagent.agent import (MAX_ITERATIONS, Operations, ensure_index_entries,
-                             refresh_index_badges, render_answer_html)
+from wikiagent.agent import (MAX_ITERATIONS, MAX_NUDGES, Operations,
+                             ensure_index_entries, refresh_index_badges,
+                             render_answer_html)
 from wikiagent.primitives import Primitives
 from wikiagent.store import LocalStore
 
-from conftest import FakeClient, msg, tool_call
+from conftest import FakeClient, msg, raw_tool_call, tool_call
 
 
 @pytest.fixture
@@ -338,3 +340,104 @@ def test_render_answer_html_uses_live_url_for_xwiki_backend(tmp_path):
     assert 'href="https://xwiki.example/bin/view/concepts/beta"' in html
     # no local rendering happens when every page has a live URL
     assert not any(out.parent.rglob("beta.html"))
+
+
+# --- tool-loop robustness: a bad turn must cost the turn, not the session ---
+
+def test_empty_final_message_is_not_accepted_as_an_answer(wiki):
+    # The user-reported Query bug: the model reads, then ends its turn with no
+    # text. That used to return "" as a finished answer, so the REPL offered to
+    # save a document that had never been produced. It must be nudged instead.
+    client = FakeClient([
+        msg(tool_calls=[tool_call("read_file", {"path": "sources/a.txt"})]),
+        msg(content=""),
+        msg(content="Alpha relates to beta."),
+    ])
+    assert make_ops(wiki, client).query("how?", open_browser=False) == \
+        "Alpha relates to beta."
+
+
+def test_none_final_message_is_not_accepted_as_an_answer(wiki):
+    client = FakeClient([
+        msg(tool_calls=[tool_call("read_file", {"path": "sources/a.txt"})]),
+        msg(content=None),
+        msg(content="Alpha relates to beta."),
+    ])
+    assert make_ops(wiki, client).query("how?", open_browser=False) == \
+        "Alpha relates to beta."
+
+
+def test_persistently_empty_model_gives_up_without_burning_the_budget(wiki):
+    client = FakeClient([
+        msg(tool_calls=[tool_call("read_file", {"path": "sources/a.txt"})]),
+        *[msg(content="") for _ in range(MAX_ITERATIONS)],
+    ])
+    answer = make_ops(wiki, client).query("how?", open_browser=False)
+    assert answer.startswith("stopped:")
+    # bounded by MAX_NUDGES, not MAX_ITERATIONS: an unanswering model must not
+    # cost a full budget of paid API calls to say nothing
+    assert len(client.calls) <= MAX_NUDGES + 2
+
+
+def test_empty_answer_never_opens_a_browser(wiki, monkeypatch):
+    opened = []
+    monkeypatch.setattr("wikiagent.agent.webbrowser",
+                        SimpleNamespace(open=lambda url: opened.append(url)))
+    client = FakeClient([
+        msg(tool_calls=[tool_call("read_file", {"path": "sources/a.txt"})]),
+        *[msg(content="") for _ in range(MAX_ITERATIONS)],
+    ])
+    make_ops(wiki, client).query("how?")  # open_browser defaults to True
+    assert opened == []
+
+
+def test_zero_argument_tool_call_with_empty_arguments_string(wiki):
+    # Several providers send "" rather than "{}" for a no-parameter tool. That
+    # used to raise JSONDecodeError straight out of the loop and end the session.
+    client = FakeClient([
+        msg(tool_calls=[raw_tool_call("list_dir", "")]),
+        msg(content="listed"),
+    ])
+    ops = make_ops(wiki, client)
+    assert ops._loop("p", "u", ["list_dir"]) == "listed"
+
+
+@pytest.mark.parametrize("arguments", ["", "null", "[1, 2]", "not json at all"])
+def test_malformed_tool_arguments_come_back_as_an_error_result(wiki, arguments):
+    client = FakeClient([
+        msg(tool_calls=[raw_tool_call("read_file", arguments)]),
+        msg(content="recovered"),
+    ])
+    ops = make_ops(wiki, client)
+    assert ops._loop("p", "u", ["read_file"]) == "recovered"
+    tool_results = [m["content"] for m in client.calls[-1]["messages"]
+                    if m["role"] == "tool"]
+    assert tool_results and tool_results[0].startswith("error:")
+
+
+def test_a_raising_dispatch_becomes_an_error_result_not_a_crash(wiki):
+    client = FakeClient([
+        msg(tool_calls=[tool_call("read_file", {"path": "sources/a.txt"})]),
+        msg(content="recovered"),
+    ])
+    def boom(name, args):
+        raise RuntimeError("provider exploded")
+    ops = make_ops(wiki, client)
+    assert ops._loop("p", "u", ["read_file"], dispatch=boom) == "recovered"
+    tool_results = [m["content"] for m in client.calls[-1]["messages"]
+                    if m["role"] == "tool"]
+    assert "provider exploded" in tool_results[0]
+
+
+def test_model_cannot_call_a_primitives_method_that_is_not_a_tool(wiki):
+    # getattr on a model-supplied name reached every Primitives method,
+    # including reset_writes — which would silently clear the write accumulator
+    # mid-Operation and make the log entry under-report what was written.
+    client = FakeClient([
+        msg(tool_calls=[tool_call("reset_writes", {})]),
+        msg(content="done"),
+    ])
+    ops = make_ops(wiki, client)
+    ops.prims._writes = ["concepts/alpha.md"]
+    ops._loop("p", "u", ["read_file"])
+    assert ops.prims._writes == ["concepts/alpha.md"]

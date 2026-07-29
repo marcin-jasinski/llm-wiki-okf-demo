@@ -37,16 +37,30 @@ def report_ingest(router: Router, rel_path: str) -> None:
     prompt underneath it, so every report ends by redrawing one.
     """
     print(f"\n[watcher] new source detected: {rel_path} — ingesting…")
-    report = router.run_ingest(f"sources/{rel_path}")
+    # A failing ingest is one bad source, not the end of watching. Uncaught, it
+    # unwinds out of the watcher thread, which then dies silently: every later
+    # file dropped into the Raw Sources Directory is ignored for the rest of the
+    # session with nothing on screen to say why.
+    try:
+        report = router.run_ingest(f"sources/{rel_path}")
+    except Exception as e:
+        report = f"error: ingest failed — {type(e).__name__}: {e}"
     router.note_watcher_ingest(rel_path, report)
     print(f"[watcher] {report}")
     print(_current_prompt, end="", flush=True)
 
 
 def watch(router: Router, sources_dir, stop: threading.Event):
-    seen = set(new_files(sources_dir, set()))  # pre-existing files are not re-ingested
+    try:
+        seen = set(new_files(sources_dir, set()))  # pre-existing files are not re-ingested
+    except OSError:
+        seen = set()  # unreadable at startup; poll for it below rather than give up
     while not stop.wait(POLL_INTERVAL):
-        for f in new_files(sources_dir, seen):
+        try:
+            fresh = new_files(sources_dir, seen)
+        except OSError:
+            continue  # directory momentarily gone/locked — try again next poll
+        for f in fresh:
             seen.add(f)
             report_ingest(router, f)
 
@@ -127,10 +141,23 @@ def main():
                 continue
             if text.lower() in ("exit", "quit"):
                 break
-            print(router.handle(text))
-            maybe_prompt_save(router)
-            maybe_prompt_apply(router)
-            maybe_prompt_supersede(router)
+            # The trust boundary for the session: a failed turn (network blip,
+            # provider error, a bug in one Operation) must cost that turn, not
+            # the REPL and the conversation history with it.
+            try:
+                print(router.handle(text))
+            except Exception as e:
+                print(f"error: {type(e).__name__}: {e}")
+                continue
+            for prompt_step in (maybe_prompt_save, maybe_prompt_apply,
+                                maybe_prompt_supersede):
+                # Same boundary as handle(): a write that fails mid-apply costs
+                # that apply, not the session. EOFError/KeyboardInterrupt from
+                # input() are deliberately not caught here — they mean quit.
+                try:
+                    prompt_step(router)
+                except Exception as e:
+                    print(f"error: {type(e).__name__}: {e}")
     except (KeyboardInterrupt, EOFError):
         pass
     stop.set()

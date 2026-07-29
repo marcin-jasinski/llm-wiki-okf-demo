@@ -10,7 +10,7 @@ import threading
 
 from wikiagent import okf
 from wikiagent.agent import (tool_spec, STR, run_tool_loop, ensure_index_entries,
-                             refresh_index_badges, refresh_stored_links)
+                             is_answer, refresh_index_badges, refresh_stored_links)
 from wikiagent.okf import wrap_frontmatter
 from wikiagent.primitives import SandboxError
 
@@ -55,6 +55,10 @@ def summarize(record: dict) -> str:
             f"({tally or 'no findings'}) against {record['commit']}")
 
 
+# Turns of running conversation kept after the system prompt (see _trim_history).
+MAX_HISTORY = 40
+
+
 def _slugify(text: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
     return slug[:60] or "answer"
@@ -97,9 +101,28 @@ class Router:
             f"Result: {report}"
         )
 
+    def _trim_history(self) -> None:
+        """Cap the running conversation at MAX_HISTORY turns after the system
+        prompt. It holds every tool result verbatim — whole ingest reports,
+        whole query answers, whole verification records — and the entire list is
+        re-sent on every turn, so an unbounded history makes a long REPL session
+        cost quadratically more tokens and eventually exceed the context window.
+
+        The cut point is advanced past any leading `tool` message: a tool result
+        whose assistant tool_calls turn was dropped is an invalid conversation
+        and the API rejects the whole request.
+        """
+        if len(self.messages) <= MAX_HISTORY + 1:
+            return
+        cut = len(self.messages) - MAX_HISTORY
+        while cut < len(self.messages) and self.messages[cut].get("role") == "tool":
+            cut += 1
+        del self.messages[1:cut]
+
     def handle(self, text: str) -> str:
         self.awaiting_save = False
         self.pending_records = []
+        self._trim_history()
         while self.watcher_notes:
             self.messages.append({"role": "system", "content": self.watcher_notes.pop(0)})
         self.messages.append({"role": "user", "content": text})
@@ -121,24 +144,28 @@ class Router:
         Triggered by the REPL's y/n prompt, never by the LLM — the write is a
         plain wrap-with-frontmatter, not a second judgment call.
         """
-        if not self.last_answer:
+        if not is_answer(self.last_answer):
             return "error: no query answer to file — run a query first"
-        self.prims.reset_writes()  # ticket 14: clear any pollution from an earlier,
-        # unrelated flow before ensure_index_entries's own append_log call below.
         path = f"wiki/query-answers/{_slugify(self.last_question or 'answer')}.md"
         page = wrap_frontmatter(self.last_answer, type="Query Answer",
                                 title=(self.last_question or "Query answer").strip())
-        try:
-            self.prims.write_file(path, page)
-        except SandboxError as e:
-            return f"error: {e}"
-        ensure_index_entries(self.prims)  # keep the filed answer out of orphan-hood
-        refresh_stored_links(self.prims.store)  # the answer's citations are targets now
-        self.awaiting_save = False
-        # This flow files no log entry of its own — don't leave the filed page's
-        # write sitting in the accumulator for some later, unrelated append_log
-        # call to misreport as its own (ticket 14).
-        self.prims.reset_writes()
+        # Under the lock like every other write flow: this one runs from the
+        # REPL's y/n prompt, so without it a watcher-thread ingest can interleave
+        # its own writes and share the single `prims` write accumulator.
+        with self.lock:
+            self.prims.reset_writes()  # ticket 14: clear any pollution from an earlier,
+            # unrelated flow before ensure_index_entries's own append_log call below.
+            try:
+                self.prims.write_file(path, page)
+            except (SandboxError, OSError) as e:
+                return f"error: {e}"
+            ensure_index_entries(self.prims)  # keep the filed answer out of orphan-hood
+            refresh_stored_links(self.prims.store)  # the answer's citations are targets now
+            self.awaiting_save = False
+            # This flow files no log entry of its own — don't leave the filed page's
+            # write sitting in the accumulator for some later, unrelated append_log
+            # call to misreport as its own (ticket 14).
+            self.prims.reset_writes()
         return f"filed the answer at {path}"
 
     def apply_pending_records(self) -> str:
@@ -226,21 +253,43 @@ class Router:
         return msg + (f"; skipped {', '.join(skipped)}" if skipped else "")
 
     def _dispatch(self, name: str, args: dict) -> str:
+        # `.get`, never `args[...]`: the arguments are model output. A tool call
+        # that omits a required key used to raise KeyError straight out of the
+        # tool loop and end the REPL session, instead of telling the model what
+        # it left out so it can call again.
+        def need(key: str) -> str:
+            return str(args.get(key) or "").strip()
+
         if name == "ingest_source":
-            return self.run_ingest(args["source"])
+            source = need("source")
+            if not source:
+                return "error: ingest_source needs a `source` — a sources/ path or a URL"
+            return self.run_ingest(source)
         if name == "query_wiki":
+            question = need("question")
+            if not question:
+                return "error: query_wiki needs a `question`"
             with self.lock:
-                answer = self.ops.query(args["question"])
+                answer = self.ops.query(question)
+                # Only a real answer is offerable to file (ADR 0014). An empty
+                # or "stopped:" result used to arm the save prompt anyway, so
+                # the REPL asked whether to save a document that was never
+                # produced — and answering yes filed nothing.
+                if not is_answer(answer):
+                    return answer or "error: the query produced no answer"
                 self.last_answer = answer
-                self.last_question = args["question"]
+                self.last_question = question
                 self.awaiting_save = True
             return answer
         if name == "lint_wiki":
             with self.lock:
                 return self.ops.lint()
         if name in ("verify_page", "verify_wiki"):
+            if name == "verify_page" and not need("page"):
+                return ("error: verify_page needs a `page` — a bundle-relative path "
+                        "like 'services/payments.md'")
             with self.lock:
-                records = ([self.ops.verify(args["page"])] if name == "verify_page"
+                records = ([self.ops.verify(need("page"))] if name == "verify_page"
                            else self.ops.verify_all())
             # Accumulate rather than overwrite: a turn can call verify_page more
             # than once (one page at a time), and each call's findings must

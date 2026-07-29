@@ -304,3 +304,43 @@ def test_xwiki_store_page_url_maps_path_to_bin_view():
 def test_xwiki_store_page_url_strips_trailing_slash_on_base():
     store = XWikiStore(FakePageClient(), space="WikiDemo", base_url="http://localhost:8080/")
     assert store.page_url("index.md") == "http://localhost:8080/bin/view/WikiDemo/index"
+
+
+class CountingPageClient(FakePageClient):
+    """FakePageClient that records how often the space listing is fetched —
+    one REST round-trip each, in the real client."""
+
+    def __init__(self):
+        super().__init__()
+        self.list_calls = 0
+
+    def list_all(self, spaces):
+        self.list_calls += 1
+        return super().list_all(spaces)
+
+
+def test_walk_is_not_refetched_per_write(tmp_path):
+    # refresh_stored_links re-writes every page after every Operation, and each
+    # write needs the page list to decide which cross-links resolve. Re-listing
+    # per write made that O(pages) redundant REST listings on top of the reads
+    # and writes it already costs.
+    from wikiagent.agent import refresh_stored_links
+
+    store = XWikiStore(CountingPageClient(), space="WikiDemo")
+    for i in range(8):
+        store.write(f"svc/p{i}.md", f"---\ntype: Concept\n---\n\nbody {i}\n")
+    store.client.list_calls = 0
+    refresh_stored_links(store)
+    assert store.client.list_calls <= 2, "page list re-fetched once per write"
+
+
+def test_writing_a_new_page_invalidates_the_walk_cache(store):
+    store.write("svc/a.md", "---\ntype: Concept\n---\n\nSee [B](/svc/b.md).\n")
+    assert store.walk() == ["svc/a.md"]
+    # B did not exist, so A's link to it was de-linked (ADR 0024)
+    assert "okf-link" in store.client.pages[(("WikiDemo", "svc"), "a")]
+    store.write("svc/b.md", "---\ntype: Concept\n---\n\nB body.\n")
+    assert store.walk() == ["svc/a.md", "svc/b.md"]  # cache saw the new page
+    # and the sweep can now promote A's link to a live URL
+    store.write("svc/a.md", store.read("svc/a.md"))
+    assert "/bin/view/WikiDemo/svc/b" in store.client.pages[(("WikiDemo", "svc"), "a")]

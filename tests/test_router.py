@@ -4,13 +4,15 @@ plus the human-triggered deterministic filing of a Query answer (ADR 0006).
 
 from types import SimpleNamespace
 
+import pytest
+
 from wikiagent.okf import check_page
 from wikiagent.primitives import Primitives
 from wikiagent.repl import new_files
-from wikiagent.router import ROUTER_TOOLS, Router
+from wikiagent.router import MAX_HISTORY, ROUTER_TOOLS, Router
 from wikiagent.store import LocalStore
 
-from conftest import FakeClient, msg, tool_call
+from conftest import FakeClient, msg, raw_tool_call, tool_call
 
 
 class StubOps:
@@ -149,3 +151,78 @@ def test_new_files_detects_only_additions(tmp_path):
     (tmp_path / "fresh.txt").write_text("y", encoding="utf-8")
     assert new_files(tmp_path, seen) == ["fresh.txt"]
     assert new_files(tmp_path, seen | {"fresh.txt"}) == []
+
+
+# --- the reported bug: a save prompt with no document behind it ---
+
+class EmptyAnswerOps(StubOps):
+    """A Query that produced no answer — what a weak model's turn amounts to."""
+
+    def __init__(self, answer):
+        super().__init__()
+        self.answer = answer
+
+    def query(self, question, open_browser=True):
+        self.log.append(("query", question))
+        return self.answer
+
+
+@pytest.mark.parametrize("answer", [
+    "", None, "   ",
+    "stopped: iteration limit reached without a final answer",
+    "error: LLM returned empty response (no choices).",
+])
+def test_query_that_produced_nothing_does_not_arm_the_save_prompt(tmp_path, answer):
+    client = FakeClient([msg(tool_calls=[tool_call("query_wiki", {"question": "q"})]),
+                         msg(content="I could not answer that.")])
+    router = make_router(tmp_path, client, ops=EmptyAnswerOps(answer))
+    router.handle("q")
+    assert router.awaiting_save is False
+    # and filing anyway is refused rather than writing an empty page
+    assert router.file_last_answer().startswith("error:")
+    assert not [p for p in router.prims.store.walk() if p.startswith("query-answers/")]
+
+
+def test_query_wiki_without_a_question_is_an_error_not_a_crash(tmp_path):
+    client = FakeClient([msg(tool_calls=[raw_tool_call("query_wiki", "{}")]),
+                         msg(content="I need a question.")])
+    router = make_router(tmp_path, client)
+    assert router.handle("...") == "I need a question."
+    assert router.ops.log == []
+
+
+def test_zero_argument_router_tool_with_empty_arguments_string(tmp_path):
+    client = FakeClient([msg(tool_calls=[raw_tool_call("lint_wiki", "")]),
+                         msg(content="Wiki is clean.")])
+    router = make_router(tmp_path, client)
+    assert router.handle("lint it") == "Wiki is clean."
+    assert router.ops.log == [("lint",)]
+
+
+def test_history_is_capped_and_stays_a_valid_conversation(tmp_path):
+    # Unbounded, the running history re-sends every ingest report and query
+    # answer on every turn — cost grows quadratically over a session.
+    client = FakeClient([msg(content=f"reply {i}") for i in range(60)])
+    router = make_router(tmp_path, client)
+    for i in range(60):
+        router.handle(f"turn {i}")
+    assert len(router.messages) <= MAX_HISTORY + 3
+    assert router.messages[0]["role"] == "system"          # prompt survives trimming
+    assert router.messages[1]["role"] != "tool"            # no orphaned tool result
+    assert "turn 59" in [m.get("content") for m in router.messages]
+
+
+def test_history_trim_never_orphans_a_tool_result(tmp_path):
+    # A `tool` message whose assistant tool_calls turn was trimmed away is an
+    # invalid conversation and the API rejects the whole request.
+    client = FakeClient([r for _ in range(60) for r in (
+        msg(tool_calls=[tool_call("lint_wiki", {})]), msg(content="linted"))])
+    router = make_router(tmp_path, client)
+    for i in range(60):
+        router.handle(f"lint {i}")
+    seen_tool_call_ids = set()
+    for m in router.messages:
+        for c in m.get("tool_calls") or []:
+            seen_tool_call_ids.add(c["id"])
+        if m["role"] == "tool":
+            assert m["tool_call_id"] in seen_tool_call_ids

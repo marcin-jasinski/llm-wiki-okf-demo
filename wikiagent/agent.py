@@ -276,6 +276,45 @@ blockquote {{ border-left: 3px solid #ccc; margin-left: 0; padding-left: 1em; co
 """
 
 
+# How many times a turn that produced neither a tool call nor usable text gets
+# nudged before the Operation gives up. Without a cap, a model that answers
+# nothing burns the full MAX_ITERATIONS in paid API calls to say nothing.
+MAX_NUDGES = 3
+
+
+def is_answer(text: str) -> bool:
+    """Whether an Operation's return value is a real result rather than the
+    tool loop's own failure sentinel. Callers gate on this before treating the
+    string as content: offering to file "stopped: ..." into the wiki, or
+    opening it in a browser as an answer, is the same defect as offering to
+    file nothing at all."""
+    t = (text or "").strip()
+    return bool(t) and not t.startswith(("stopped:", "error:"))
+
+
+def _tool_args(raw: str) -> tuple[dict | None, str | None]:
+    """A tool call's arguments as a dict, or (None, message-for-the-model).
+
+    Never raises. Arguments come off the wire from a model, so they are a trust
+    boundary, not trusted input: several providers send "" for a zero-argument
+    tool (lint_wiki, verify_wiki), and a weak model can send "null" or a bare
+    list. Each of those used to escape `parse_loose_json`/`**args` uncaught,
+    through the tool loop and out of the REPL — a malformed tool call killed
+    the whole session instead of the one call.
+    """
+    if not (raw or "").strip():
+        return {}, None  # zero-argument tool call
+    try:
+        args = parse_loose_json(raw)
+    except (ValueError, TypeError):
+        return None, ("error: arguments were not valid JSON — resend this call with a "
+                      "single JSON object")
+    if not isinstance(args, dict):
+        return None, (f"error: arguments must be a JSON object, got "
+                      f"{type(args).__name__} — resend this call")
+    return args, None
+
+
 def run_tool_loop(client, model: str, messages: list, tools: list, dispatch,
                   required_tool: str | None = None) -> str:
     """Run one tool-calling exchange to completion (ADR 0002).
@@ -290,8 +329,18 @@ def run_tool_loop(client, model: str, messages: list, tools: list, dispatch,
     which used to read as a completed final answer. If that tool was never
     called, treat the reply as a status update, not a finish, and nudge the
     model to keep going instead of ending the operation early.
+
+    An EMPTY final message is treated the same way, for every Operation and for
+    the Router itself. A turn with no tool_calls and no text is not a finished
+    answer, but it used to return "" as one — and several providers end a turn
+    exactly like that (the text rode in a `reasoning` field the OpenAI-shaped
+    response drops, or the model simply stopped). Downstream that produced the
+    Query symptom the user reported: the REPL offers to save the answer, and
+    there is no answer and no document behind the offer.
     """
     required_tool_called = required_tool is None
+    nudges = 0
+    stopped = "stopped: iteration limit reached without a final answer"
     for _ in range(MAX_ITERATIONS):
         response = client.chat.completions.create(
             model=model, messages=messages, tools=tools
@@ -305,14 +354,25 @@ def run_tool_loop(client, model: str, messages: list, tools: list, dispatch,
         m = response.choices[0].message
         if not m.tool_calls:
             messages.append({"role": "assistant", "content": m.content})
-            if required_tool_called:
-                return m.content or ""
+            if required_tool_called and (m.content or "").strip():
+                return m.content
+            nudges += 1
+            if nudges > MAX_NUDGES:
+                stopped = ("stopped: the model produced no answer after "
+                           f"{MAX_NUDGES} attempts")
+                break
             messages.append({
                 "role": "user",
-                "content": f"The task is not done: no {required_tool} call has succeeded "
-                           "yet. Call it now instead of describing it — and if an earlier "
-                           "call returned an `error:` result, read that error and fix the "
-                           "arguments rather than repeating them.",
+                "content": (
+                    f"The task is not done: no {required_tool} call has succeeded "
+                    "yet. Call it now instead of describing it — and if an earlier "
+                    "call returned an `error:` result, read that error and fix the "
+                    "arguments rather than repeating them."
+                ) if not required_tool_called else (
+                    "Your last message was empty. Reply with the result itself, as "
+                    "plain text in this message — not in a tool call, not as "
+                    "reasoning."
+                ),
             })
             continue
         messages.append(
@@ -335,9 +395,22 @@ def run_tool_loop(client, model: str, messages: list, tools: list, dispatch,
         for c in m.tool_calls:
             # stderr: stdout belongs to the MCP stdio transport in mcp_server.py
             print(
-                f"  [{c.function.name}] {c.function.arguments[:120]}", file=sys.stderr
+                f"  [{c.function.name}] {(c.function.arguments or '')[:120]}",
+                file=sys.stderr,
             )
-            result = dispatch(c.function.name, parse_loose_json(c.function.arguments))
+            args, arg_error = _tool_args(c.function.arguments)
+            if arg_error is not None:
+                result = arg_error
+            else:
+                try:
+                    result = dispatch(c.function.name, args)
+                except Exception as e:
+                    # A failing tool is the model's problem to react to, never
+                    # the session's to die of: this is the one place every entry
+                    # point's dispatch (Operations' primitives AND the Router's
+                    # Operations) funnels through, so one guard here keeps a bad
+                    # call from unwinding out of the REPL or the watcher thread.
+                    result = f"error: {type(e).__name__}: {e}"
             # Satisfied by a call that SUCCEEDED, not one that was merely made:
             # a model that calls write_file, gets a sandbox error, and closes with
             # a success report is the same phantom-page failure this guard exists
@@ -348,7 +421,6 @@ def run_tool_loop(client, model: str, messages: list, tools: list, dispatch,
             messages.append({"role": "tool", "tool_call_id": c.id, "content": result})
     # Leave `messages` ending on an assistant turn, not a tool result, so the
     # Router's persistent history stays a valid conversation.
-    stopped = "stopped: iteration limit reached without a final answer"
     messages.append({"role": "assistant", "content": stopped})
     return stopped
 
@@ -637,6 +709,12 @@ class Operations:
         return "\n\n".join(parts)
 
     def _dispatch(self, name: str, args: dict) -> str:
+        # Whitelist, not getattr on a model-supplied string: every Primitives
+        # method is reachable by name otherwise, including `reset_writes`, which
+        # a hallucinated call would silently clear mid-Operation — the log entry
+        # then under-reports what was written.
+        if name not in TOOL_SPECS:
+            return f"error: unknown tool {name}"
         try:
             fn = getattr(self.prims, name)
             result = fn(**args)
@@ -708,7 +786,10 @@ class Operations:
         # first instruction is to read wiki/index.md.
         answer = self._loop(QUERY_PROMPT, question, ["read_file", "list_dir", "grep"],
                             required_tool="read_file")
-        if open_browser and answer:
+        # is_answer, not truthiness: a "stopped: ..." sentinel is a non-empty
+        # string, and rendering it into an HTML page and popping a browser
+        # window says "here is your answer" about a run that produced none.
+        if open_browser and is_answer(answer):
             webbrowser.open(render_answer_html(answer, self.prims.store).as_uri())
         return answer
 

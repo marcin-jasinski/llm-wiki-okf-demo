@@ -388,3 +388,17 @@ def test_git_head_searches_upward_from_a_subdirectory(tmp_path):
     module = tmp_path / "services" / "payments"
     module.mkdir(parents=True)
     assert git_head(module) == "3f9a1c2e8b"
+
+
+def test_code_excerpt_refuses_a_citation_that_escapes_the_code_root(tmp_path):
+    # The citation is model output, and this is the one code read that does not
+    # go through the Primitives sandbox.
+    code = tmp_path / "code"
+    (code / "svc").mkdir(parents=True)
+    (code / "svc" / "app.java").write_text("line one\nline two\n", encoding="utf-8")
+    (tmp_path / "secrets.env").write_text("OPENROUTER_API_KEY=sk-real\n", encoding="utf-8")
+    out = okf._code_excerpt(code, "code/../secrets.env:1")
+    assert "sk-real" not in out
+    assert "outside code/" in out
+    # a legitimate citation still resolves
+    assert "line two" in okf._code_excerpt(code, "code/svc/app.java:2")
