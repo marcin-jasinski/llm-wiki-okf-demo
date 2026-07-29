@@ -9,15 +9,16 @@ Runs against OpenRouter or a local LM Studio model, interchangeably, via a singl
 
 Every page the agent writes is a valid OKF concept document (frontmatter + `type`, `index.md`/`log.md`, cross-links) — so this demo isn't "LLM Wiki" and "OKF" as two separate things, it's OKF as the wire format for an LLM-Wiki-maintained knowledge base.
 
-## Three Operations
+## Four Operations
 
-The agent has exactly three high-level capabilities, uniformly available from every interface:
+The agent has exactly four high-level capabilities, uniformly available from every interface:
 
 - **Ingest** — read a local file or fetch a URL, integrate it into the wiki (new/updated concept pages, updated `index.md`, appended `log.md` entry).
 - **Query** — answer a question by reading the wiki, render the answer as a styled HTML page opened in your browser. Read-only — never writes anything on its own.
 - **Lint** — self-heal structural issues: orphan pages, missing cross-references, concepts mentioned but not yet documented. Writes fixes directly, but only structural ones — no content judgment calls (contradictions, staleness) are auto-resolved. See [`docs/adr/0007`](docs/adr/0007-structural-only-lint.md).
+- **Verify** — check what a page *claims* against what the code in `CODE_DIR` actually *does*, one page per call. Read-only: it returns findings (`confirmed` / `drifted` / `unreachable` / `undetermined`), each carrying the code line it was found at *and* the line proving it reachable — because finding a documented endpoint in a dead class is not evidence the behaviour still exists. Writing findings onto pages is a separate, deterministic, `y/n`-gated step. See [`docs/adr/0018`](docs/adr/0018-verify-operation.md) and [`docs/adr/0019`](docs/adr/0019-okf-drift-schema.md).
 
-Each Operation runs its own inner tool-calling loop over six sandboxed file primitives (`read_file`, `write_file`, `list_dir`, `grep`, `fetch_url`, `append_log`). `write_file` is only ever allowed inside `WIKI_DIR` — the Raw Sources Directory is read-only to the agent, enforcing the "raw sources are immutable" rule from the LLM Wiki spec at the tool level, not just by convention. `log.md` is append-only and can only be touched via `append_log`, which stamps the timestamp and appends the entry as a new line at the bottom deterministically — not left to the model to format.
+Each Operation runs its own inner tool-calling loop over six sandboxed file primitives (`read_file`, `write_file`, `list_dir`, `grep`, `fetch_url`, `append_log`). `write_file` is only ever allowed inside `WIKI_DIR` — the Raw Sources Directory and the Code Root (`code/`) are read-only to the agent, enforcing the "raw sources are immutable" rule from the LLM Wiki spec at the tool level, not just by convention. `log.md` is append-only and can only be touched via `append_log`, which stamps the timestamp and appends the entry as a new line at the bottom deterministically — not left to the model to format.
 
 ## How you run it
 
@@ -31,7 +32,7 @@ This starts:
 - a **background watcher**, polling `RAW_SOURCES_DIR` — drop a new source file in and it gets ingested automatically;
 - a **foreground REPL** — talk to it in plain language ("how do I do X?", "ingest sources/notes.md", "lint the wiki") and the agent (the *Router*) figures out which Operation to call. See [`docs/adr/0008`](docs/adr/0008-single-process-router.md). After every Query answer it asks `y/n` to file the answer into the wiki verbatim (deterministic, human-gated — [`docs/adr/0006`](docs/adr/0006-human-gated-ingest.md), [`docs/adr/0014`](docs/adr/0014-automatic-answer-filing.md)).
 
-For external MCP hosts (Claude Desktop, Claude Code, etc.) the same three operations are also available as an MCP server, run separately:
+For external MCP hosts (Claude Desktop, Claude Code, etc.) the same four operations are also available as an MCP server, run separately:
 
 ```
 uv run mcp_server.py
@@ -73,11 +74,15 @@ The wiki lives behind a pluggable Wiki Store, selected by `WIKI_BACKEND` and fix
 
   Stand up a local demo xWiki with `docker/docker-compose.yml` + `docker/setup_xwiki.py`. There's no `git diff` gate on xWiki: writes are gated by ingest approval (ADR [`0006`](docs/adr/0006-human-gated-ingest.md)) and audited/rolled back via xWiki's native page history (ADR [`0013`](docs/adr/0013-remote-review-gate.md)).
 
-If `WIKI_DIR` has an `AGENTS.md` at its root, the agent reads it and folds it into its system prompt as domain-specific guidance on top of the baked-in OKF conventions.
+If `WIKI_DIR` has an `AGENTS.md` at its root, the agent reads it and folds it into its system prompt as domain-specific guidance on top of the baked-in OKF conventions. The demo ships one at `demo/wiki/AGENTS.md` — the page-kind taxonomy (directory ↔ `type:`, titles, slugs) that OKF deliberately leaves to the producer. It is human-owned and tracked in git, so the reset scripts treat it as baseline rather than generated content: `reset_sources.py` keeps it when clearing `demo/wiki/`, and `reset_xwiki.py` re-uploads it to the space after the wipe (a space is not the repo, so it has to be pushed back). Either reset leaves it installed, so the manual flow picks it up without `setup_legacy_demo.py`.
+
+Sources can be markdown, plain text, or **`.docx`** — a Word file is converted to markdown (headings, lists, tables, bold) on read, so the agent ingests real legacy design documents rather than markdown stand-ins. See [`docs/adr/0020`](docs/adr/0020-docx-sources.md).
 
 ## Try it
 
-[`docs/demo.md`](docs/demo.md) is a scripted walkthrough — ingest → query → lint over a fictional SaaS company's docs (`demo/sources/`), first on the local backend, then the same beats on xWiki with a one-line `.env` change.
+[`docs/demo.md`](docs/demo.md) is a scripted walkthrough — ingest → query → lint over a fictional SaaS company's docs (`demo/sources.baseline/`), first on the local backend, then the same beats on xWiki with a one-line `.env` change.
+
+A second scenario's corpus is in the repo but its walkthrough is not written yet: `demo/sources.legacy/` holds two 2019 `.docx` design documents carrying SVN provenance, and `demo/code/` a buildable Spring/Maven tree they have drifted from — the inputs Verify is meant to catch that drift with. Point `CODE_DIR` at `demo/code` to try it. Building the tree needs a JDK and Maven; the agent itself only reads it.
 
 ## Design docs
 

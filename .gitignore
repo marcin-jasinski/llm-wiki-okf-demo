@@ -23,8 +23,13 @@ dist/
 
 # Working copy of the raw sources, regenerated from demo/sources.baseline/ by
 # scripts/reset_sources.py. The baseline (and demo/sources.baseline.extra/,
-# the Ledger doc for a later beat) are the controlled, tracked inputs.
+# the Ledger doc for a later beat) are the controlled, tracked inputs. So is
+# demo/sources.legacy/, the 2019 .docx pack for the legacy-migration demo.
 demo/sources/
+
+# Maven build output of the demo's synthetic service tree. The sources under
+# demo/code/ are tracked — Verify reads them, and the demo edits one of them.
+demo/code/**/target/
 
 # Virtual environments
 .venv

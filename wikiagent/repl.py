@@ -13,6 +13,8 @@ from wikiagent.router import Router
 POLL_INTERVAL = 3.0  # seconds
 PROMPT = "\n> "
 SAVE_PROMPT = "\nSave this answer to the wiki? [y/n]: "
+APPLY_PROMPT = "\nApply these findings to the wiki page(s)? [y/n]: "
+SUPERSEDE_PROMPT = "\nApply the proposed supersession(s) to the wiki page(s)? [y/n]: "
 
 # Single-writer (the REPL thread), read by the watcher thread: whichever input()
 # the REPL is currently blocked on, so a watcher report reprints the right one
@@ -35,30 +37,84 @@ def report_ingest(router: Router, rel_path: str) -> None:
     prompt underneath it, so every report ends by redrawing one.
     """
     print(f"\n[watcher] new source detected: {rel_path} — ingesting…")
-    print(f"[watcher] {router.run_ingest(f'sources/{rel_path}')}")
+    # A failing ingest is one bad source, not the end of watching. Uncaught, it
+    # unwinds out of the watcher thread, which then dies silently: every later
+    # file dropped into the Raw Sources Directory is ignored for the rest of the
+    # session with nothing on screen to say why.
+    try:
+        report = router.run_ingest(f"sources/{rel_path}")
+    except Exception as e:
+        report = f"error: ingest failed — {type(e).__name__}: {e}"
+    router.note_watcher_ingest(rel_path, report)
+    print(f"[watcher] {report}")
     print(_current_prompt, end="", flush=True)
 
 
 def watch(router: Router, sources_dir, stop: threading.Event):
-    seen = set(new_files(sources_dir, set()))  # pre-existing files are not re-ingested
+    try:
+        seen = set(new_files(sources_dir, set()))  # pre-existing files are not re-ingested
+    except OSError:
+        seen = set()  # unreadable at startup; poll for it below rather than give up
     while not stop.wait(POLL_INTERVAL):
-        for f in new_files(sources_dir, seen):
+        try:
+            fresh = new_files(sources_dir, seen)
+        except OSError:
+            continue  # directory momentarily gone/locked — try again next poll
+        for f in fresh:
             seen.add(f)
             report_ingest(router, f)
 
 
-def maybe_prompt_save(router: Router) -> None:
-    """After a query_wiki answer, ask y/n to file it (ADR 0014)."""
+def _ask(prompt: str) -> bool:
+    """Ask a y/n question, keeping _current_prompt correct so a watcher report
+    landing mid-question reprints the question, not the main prompt."""
     global _current_prompt
-    if not router.awaiting_save:
-        return
-    _current_prompt = SAVE_PROMPT
+    _current_prompt = prompt
     try:
-        answer = input(SAVE_PROMPT.lstrip("\n")).strip().lower()
+        return input(prompt.lstrip("\n")).strip().lower() in ("y", "yes")
     finally:
         _current_prompt = PROMPT
-    if answer in ("y", "yes"):
+
+
+def maybe_prompt_save(router: Router) -> None:
+    """After a query_wiki answer, ask y/n to file it (ADR 0014)."""
+    if router.awaiting_save and _ask(SAVE_PROMPT):
         print(router.file_last_answer())
+
+
+def maybe_prompt_apply(router: Router) -> None:
+    """After a verification, ask y/n to write the findings onto the pages.
+
+    The gate is here rather than in the Operation because Verify is read-only by
+    construction (ADR 0018) — the model never writes, and this is the one place
+    a human decides its findings become part of the wiki.
+    """
+    # Only ask about records that would actually land something: a failed or
+    # finding-less verification is skipped by apply_pending_records anyway, so
+    # prompting for it just asks the human to authorize a no-op.
+    if not any(r.get("findings") and not r.get("error") for r in router.pending_records):
+        return
+    if _ask(APPLY_PROMPT):
+        print(router.apply_pending_records())
+
+
+def maybe_prompt_supersede(router: Router) -> None:
+    """After an ingest proposes one, ask y/n to write it onto the wiki pages.
+
+    Gated like a Verify apply (ADR 0022): Ingest only ever queues a
+    supersession via record_supersession, never lands it itself — this is the
+    one place a human decides an already-published page gets structurally
+    edited.
+    """
+    if not router.pending_supersessions:
+        return
+    if _ask(SUPERSEDE_PROMPT):
+        print(router.apply_pending_supersessions())
+    else:
+        # "n" is an answer, not a deferral. The queue survives across turns by
+        # design (a watcher ingest can fill it outside handle()), so without
+        # this a declined proposal re-asks on every single turn forever.
+        router.pending_supersessions = []
 
 
 def main():
@@ -85,8 +141,23 @@ def main():
                 continue
             if text.lower() in ("exit", "quit"):
                 break
-            print(router.handle(text))
-            maybe_prompt_save(router)
+            # The trust boundary for the session: a failed turn (network blip,
+            # provider error, a bug in one Operation) must cost that turn, not
+            # the REPL and the conversation history with it.
+            try:
+                print(router.handle(text))
+            except Exception as e:
+                print(f"error: {type(e).__name__}: {e}")
+                continue
+            for prompt_step in (maybe_prompt_save, maybe_prompt_apply,
+                                maybe_prompt_supersede):
+                # Same boundary as handle(): a write that fails mid-apply costs
+                # that apply, not the session. EOFError/KeyboardInterrupt from
+                # input() are deliberately not caught here — they mean quit.
+                try:
+                    prompt_step(router)
+                except Exception as e:
+                    print(f"error: {type(e).__name__}: {e}")
     except (KeyboardInterrupt, EOFError):
         pass
     stop.set()

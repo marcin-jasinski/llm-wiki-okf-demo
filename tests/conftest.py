@@ -19,6 +19,15 @@ def tool_call(name, args, id="call_1"):
     )
 
 
+def raw_tool_call(name, arguments, id="call_1"):
+    """A tool call whose `arguments` are the RAW wire string, un-encoded — the
+    only way to reproduce what a provider actually sends for a zero-argument
+    tool ("") or what a weak model emits when it gets the shape wrong."""
+    return SimpleNamespace(
+        id=id, function=SimpleNamespace(name=name, arguments=arguments)
+    )
+
+
 class FakeClient:
     """Plays back scripted responses; records every create() kwargs."""
 

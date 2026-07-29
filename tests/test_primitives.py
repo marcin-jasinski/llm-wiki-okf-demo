@@ -62,6 +62,17 @@ def test_write_file_index_rejects_dropped_entry(prims):
         prims.write_file("wiki/index.md", "# Concepts\n\n* [Invoices](/tables/invoices.md)\n")
 
 
+def test_write_file_index_allows_dropping_a_dangling_entry(prims):
+    """ADR 0021: a catalog entry for a page that exists nowhere is exactly what
+    404s, and before this the guard made it permanent — the model could not
+    remove it and `ensure_index_entries` only appends. Removing it is a repair.
+    The clobbering write above still fails, because that one drops a live page."""
+    prims.write_file("wiki/index.md",
+                     "* [Orders](/tables/orders.md)\n* [Ghost](/tables/ghost.md)\n")
+    prims.write_file("wiki/index.md", "* [Orders](/tables/orders.md)\n")
+    assert "ghost.md" not in prims.read_file("wiki/index.md")
+
+
 def test_write_file_index_allows_growth_and_rewording(prims):
     prims.write_file("wiki/index.md", "# Concepts\n\n* [Orders](/tables/orders.md)\n")
     prims.write_file(
@@ -73,9 +84,41 @@ def test_write_file_index_allows_growth_and_rewording(prims):
     assert "orders.md" in content and "invoices.md" in content
 
 
-def test_write_file_into_sources_rejected(prims):
+def test_write_file_into_sources_cannot_touch_the_raw_source(prims, tmp_path):
+    # `sources/` is both a read-only tool root and an OKF subdirectory kind, and
+    # the model means the latter. The write lands in the wiki (ADR 0024); the raw
+    # source tree stays untouched, which is the sandbox guarantee that matters.
+    prims.write_file("sources/notes.txt", "overwrite attempt")
+    assert (tmp_path / "sources" / "notes.txt").read_text() == "raw source material"
+    assert (tmp_path / "wiki" / "sources" / "notes.txt").read_text() == "overwrite attempt"
+
+
+def test_write_file_assumes_wiki_when_the_root_is_missing(prims, tmp_path):
+    # The phantom-page bug: the prompt teaches "services/x.md", write_file wanted
+    # "wiki/services/x.md", every call errored and the model narrated success.
+    assert prims.write_file("services/payments.md", "---\ntype: Concept\n---\nhi\n") \
+        == "wrote wiki/services/payments.md"
+    assert (tmp_path / "wiki" / "services" / "payments.md").exists()
+    # reserved-name and read-only guards still apply to the assumed path
     with pytest.raises(SandboxError):
-        prims.write_file("sources/notes.txt", "overwrite attempt")
+        prims.write_file("log.md", "anything")
+    with pytest.raises(SandboxError):
+        prims.write_file("AGENTS.md", "sneaky rewrite")
+
+
+def test_write_file_normalizes_tool_path_cross_links(prims, tmp_path):
+    # The model mixes the two path forms and writes in-page links as
+    # `/wiki/services/x.md`. Every consumer compares hrefs to store.walk()
+    # ("services/x.md"), so the page's links go dead and the catalog duplicates.
+    prims.write_file("wiki/index.md",
+                     "* [Payments](/wiki/services/payments.md) - p\n"
+                     "* [Invoicing](wiki/services/invoicing.md) - i\n"
+                     "* [Wikipedia](https://en.wikipedia.org/wiki/Invoice) - ext\n")
+    written = (tmp_path / "wiki" / "index.md").read_text()
+    assert "/wiki/services" not in written
+    assert "(services/payments.md)" in written  # LocalStore stores page-relative
+    assert "(services/invoicing.md)" in written
+    assert "https://en.wikipedia.org/wiki/Invoice" in written  # external untouched
 
 
 def test_write_file_agents_md_rejected(prims):
@@ -90,6 +133,9 @@ def test_path_traversal_rejected(prims):
             prims.read_file(bad)
     with pytest.raises(SandboxError):
         prims.write_file("wiki/../outside.md", "x")
+    # the assumed-wiki/ redirect must not become an escape hatch
+    with pytest.raises(SandboxError):
+        prims.write_file("../outside.md", "x")
 
 
 def test_unknown_root_rejected(prims):
@@ -139,6 +185,37 @@ def test_append_log_appends_new_line_at_the_bottom(prims):
     assert len(lines) == 2
     assert lines[0].endswith("Creation: first.")
     assert lines[1].endswith("Update: second.")
+
+
+def test_append_log_reports_what_write_file_actually_wrote(prims):
+    """ticket 14: the log entry carries a mechanical `wrote: ...` line sourced
+    from the write accumulator, never from the model's own claim."""
+    prims.write_file("wiki/tables/customers.md", "---\ntype: Table\n---\nhi\n")
+    prims.append_log("Creation: added a customers table.")
+    log = prims.read_file("wiki/log.md")
+    assert "Creation: added a customers table." in log
+    assert "wrote: tables/customers.md" in log
+
+
+def test_append_log_omits_wrote_line_when_nothing_was_written(prims):
+    prims.append_log("Update: reviewed the page, no changes needed.")
+    assert "wrote:" not in prims.read_file("wiki/log.md")
+
+
+def test_append_log_consumes_the_write_accumulator(prims):
+    """A second append_log call must not re-report the first call's write."""
+    prims.write_file("wiki/tables/customers.md", "---\ntype: Table\n---\nhi\n")
+    prims.append_log("Creation: first.")
+    prims.append_log("Update: second, nothing new written.")
+    lines = [ln for ln in prims.read_file("wiki/log.md").splitlines() if ln.strip()]
+    assert sum("wrote:" in ln for ln in lines) == 1
+
+
+def test_reset_writes_clears_the_accumulator(prims):
+    prims.write_file("wiki/tables/customers.md", "---\ntype: Table\n---\nhi\n")
+    prims.reset_writes()
+    prims.append_log("Update: unrelated.")
+    assert "wrote:" not in prims.read_file("wiki/log.md")
 
 
 def test_append_log_entries_are_blank_line_separated(prims):

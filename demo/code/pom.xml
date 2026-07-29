@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Aggregator for the demo's synthetic Meridian services. Aggregation only, not
+  inheritance: each module keeps spring-boot-starter-parent as its parent, the
+  way two separately-versioned services in one checkout normally would.
+
+  This tree exists so the legacy-migration demo checks documentation against
+  code that actually compiles, rather than against plausible-looking snippets.
+  `mvn -q compile` at this level builds both modules.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>com.meridian</groupId>
+  <artifactId>meridian-services</artifactId>
+  <version>1.0.0</version>
+  <packaging>pom</packaging>
+  <name>Meridian services</name>
+
+  <modules>
+    <module>payments</module>
+    <module>invoicing</module>
+  </modules>
+</project>

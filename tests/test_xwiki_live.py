@@ -38,7 +38,11 @@ def test_store_round_trips_through_real_xwiki():
     space = f"WikiTest{uuid.uuid4().hex[:8]}"  # throwaway, unique per run
     client = make_page_client({**CFG, "space": space})
     store = XWikiStore(client, space=space)
-    page = "---\ntype: concept\ntitle: Ledger\n---\n\nSee [x](tables/orders.md).\n"
+    # Canonical bundle-relative link form — with the leading slash. A bare
+    # "tables/orders.md" survives the round-trip too, but comes back in the
+    # canonical form, so asserting byte equality on it fails on the slash alone
+    # (same rule as test_store.test_read_round_trips_verbatim).
+    page = "---\ntype: concept\ntitle: Ledger\n---\n\nSee [x](/tables/orders.md).\n"
     try:
         store.write("concepts/ledger.md", page)
         assert store.read("concepts/ledger.md") == page  # verbatim markdown/1.2

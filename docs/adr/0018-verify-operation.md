@@ -1,0 +1,26 @@
+# Verify: a fourth Operation, read-only, over a third sandbox root
+
+The agent gains a fourth Operation, **Verify**, alongside Ingest, Query and Lint: it checks what a wiki page *claims* against what the code *does*, and reports drift. It is not folded into Ingest (which would make every ingest pay for code exploration, and leave no way to re-check after the code moves) and it is not an extension of Lint — ADR 0007 deliberately keeps content judgment out of Lint, and doc-vs-code drift is content judgment. Exposed to the Router and the MCP server exactly like the other three (ADR 0005, ADR 0008).
+
+**A third virtual root, `code/`, read-only.** The primitives currently route `wiki/` (pluggable store) and `sources/` (read-only local disk); Verify adds `code/`, a local directory configured as `CODE_DIR`, on which `write_file` is impossible — the same primitive-layer enforcement `sources/` already has, not convention. Unlike the wiki, the code root is never pluggable: it is always local disk.
+
+**Read-only, with a deterministic apply step.** Verify runs without `write_file` — the same way Query is read-only, by omitting the tool rather than trusting the prompt. It returns a structured drift record; applying that record to the wiki is a separate, deterministic, human-gated step (`y/n`), reusing the shape ADR 0014 established for answer filing. Rejected letting Verify self-heal like Lint: that puts the model in charge of surgically rewriting existing pages, which is the failure Lint's shrink-guard exists to catch and which the okf-demo walkthrough found models converge on poorly. The consequence is a constraint on the drift schema (ADR 0019): it must be **mechanically applicable** — frontmatter keys plus an appended callout block — not free-form prose edits.
+
+**One page per call.** `verify(page)` checks a single concept page against the code root; "verify the whole wiki" is a deterministic loop over pages, not one big call. This is a budget decision, not an ergonomic one: exploring a two-module Spring tree can consume the entire `MAX_ITERATIONS` allowance on its own, so a shared budget across N pages would exhaust mid-run and report "no drift found" — a silent false negative, the worst possible failure for an audit tool. A fresh budget per page also gives a live demo visible per-page progress.
+
+**Reachability is required by the output schema, not by the prompt.** Verify emits findings, and every finding must carry two separate citations: where the documented thing was *found* (`file:line`), and what proves it *reachable* (`file:line` of a live call site) — or an explicit statement that no such call site exists. This is enforced structurally because the prompt-only version fails silently and confidently: measured during design, grepping a documented endpoint returned exactly one hit, inside a `@Deprecated(forRemoval = true)` class nothing constructs. Finding the documented string is not evidence the documented behaviour exists.
+
+**Four finding outcomes**, and they must not collapse into each other:
+
+- `confirmed` — the doc matches live, reachable code.
+- `drifted` — the code contradicts the doc.
+- `unreachable` — the documented thing exists but nothing calls it (dead code the docs still describe).
+- `undetermined` — the agent could not establish either way, and says so rather than guessing.
+
+A finding may also name **which section of the page it concerns**, so the apply step can prefix that heading with `[DEPRECATED]` (added by [ADR 0019](0019-okf-drift-schema.md)). It is optional — a finding that names no section appears only in the Verification block.
+
+`confirmed` and `undetermined` are the pair that matters most: an audit tool that reports "no drift" when it means "I could not tell" is worse than no tool. `unreachable` is kept distinct from `drifted` because "the doc describes something that was removed" and "the doc describes something that changed" are different facts about a migration.
+
+**Reading git HEAD is not a git operation.** Verify stamps findings with the code root's current commit, read directly from `.git/HEAD` and the ref it points at, in Python — no git binary, no subprocess, and never exposed to the LLM as a tool. The search walks upward from `CODE_DIR` the way git itself does: the code root is usually a service or module directory inside a repository, not the repository root, and a subdirectory is at its repository's commit. This clarifies rather than contradicts ADR 0004: that decision keeps the agent from *mutating* git state (committing, branching, pushing on your behalf); reading a revision string is a file read. If the code root is not a git repository the stamp is recorded as unknown and Verify still runs.
+
+**Tool surface is unchanged** — `read_file`, `list_dir`, `grep` over `wiki/` and `code/`. Measurement during design found an AST parser or symbol index unnecessary at this scale (a 22-file Spring tree is ~5,800 tokens read in full) and language-specific in a way a general agent should avoid. Two small primitive changes ride along: `list_dir` gains recursion (one level per call meant 41 calls to enumerate a Spring tree, against a 40-iteration ceiling — a hard blocker), and `grep` gains an announced result cap, since it is currently unbounded and one lazy pattern against a real tree returns everything.
