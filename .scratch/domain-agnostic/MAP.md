@@ -59,6 +59,10 @@ passing unchanged.
   which prefers `$DOMAIN_DIR/<name>.md` and falls back on anything missing or unreadable.
   `TOOL_SPECS` stayed a module constant with an unfilled `{evidence}` slot; `tools_for()` fills it
   per Operation, so `_dispatch`'s whitelist never depends on a file read.
+- **02** — The third root is `evidence/`, backed by `EVIDENCE_DIR` (`CODE_DIR` still honoured).
+  The findings schema kept every identifier; only `verify.md`'s wording and the rendered labels
+  widened. `_evidence_excerpt` grew one branch: a binary evidence document (`.docx`) now
+  degrades to "cited file is not plain text" instead of the lie "line not found".
 
 ## Not yet specified
 

@@ -2,10 +2,10 @@
 
 Virtual paths route to three trees: "wiki/..." goes through the Wiki Store
 (pluggable), "sources/..." reads the local Raw Sources Directory, and
-"code/..." reads the local Code Root that Verify checks the wiki against
-(ADR 0018). Writes are only ever allowed under wiki/ — the sandbox rule from
-the README, enforced here rather than by convention, which is what makes both
-sources/ and code/ read-only.
+"evidence/..." reads the local Evidence Tree that Verify checks the wiki
+against (ADR 0018, ADR 0026). Writes are only ever allowed under wiki/ — the
+sandbox rule from the README, enforced here rather than by convention, which is
+what makes both sources/ and evidence/ read-only.
 """
 
 import re
@@ -21,8 +21,10 @@ from wikiagent.okf import LINK_RE, clean_frontmatter, normalize_links
 class SandboxError(Exception):
     pass
 
-ROOTS = ("wiki", "sources", "code")
-READ_ONLY_ROOTS = ("sources", "code")
+# A fixed token, never per-pack configurable (ADR 0026): the Domain Pack
+# supplies what the tree MEANS, through evidence.md, not what it is called.
+ROOTS = ("wiki", "sources", "evidence")
+READ_ONLY_ROOTS = ("sources", "evidence")
 
 # grep returns every matching line, so one lazy pattern against a real source
 # tree can dump the whole thing into the context window. Cap it, and always say
@@ -44,10 +46,10 @@ def _split(path: str) -> tuple[str, str]:
 
 
 class Primitives:
-    def __init__(self, store, sources_dir: Path, code_dir: Path | None = None):
+    def __init__(self, store, sources_dir: Path, evidence_dir: Path | None = None):
         self.store = store
         self.sources_dir = Path(sources_dir).resolve()
-        self.code_dir = Path(code_dir).resolve() if code_dir else None
+        self.evidence_dir = Path(evidence_dir).resolve() if evidence_dir else None
         # Per-Operation write accumulator (ticket 14): every successful write_file
         # appends its rel path here, so append_log's "wrote: ..." line is sourced
         # from what actually happened, never from the model's own narration.
@@ -62,12 +64,12 @@ class Primitives:
 
     def _local_dir(self, root: str) -> Path:
         """The on-disk directory behind a read-only root."""
-        if root == "code":
-            if self.code_dir is None:
+        if root == "evidence":
+            if self.evidence_dir is None:
                 raise SandboxError(
-                    "code/ is not configured — set CODE_DIR in .env to the source "
-                    "checkout Verify should read")
-            return self.code_dir
+                    "evidence/ is not configured — set EVIDENCE_DIR in .env to the "
+                    "authoritative corpus Verify should read")
+            return self.evidence_dir
         return self.sources_dir
 
     @staticmethod
@@ -95,7 +97,7 @@ class Primitives:
         # pages, ignoring the error text each time. Writes are only ever legal
         # under wiki/, so a missing or read-only root is unambiguous, and the
         # read-only trees stay untouched either way (this redirects INTO the wiki,
-        # it does not write to sources/ or code/).
+        # it does not write to sources/ or evidence/).
         norm = path.replace("\\", "/").strip("/")
         if norm.split("/")[0] != "wiki":
             path = "wiki/" + norm

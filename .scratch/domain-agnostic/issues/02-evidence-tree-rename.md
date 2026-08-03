@@ -1,7 +1,7 @@
 # Task: `code/` becomes `evidence/`
 
 Labels: wayfinder:task, ready-for-agent
-Status: open
+Status: closed
 Blocked-by: issues/01 (the prompt text lands in files first, so this edits files not constants)
 Map: ../MAP.md
 

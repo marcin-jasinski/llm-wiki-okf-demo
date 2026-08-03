@@ -34,14 +34,14 @@ def make_server() -> FastMCP:
 
     @mcp.tool()
     def verify_page(page: str) -> str:
-        """Check one wiki page's claims against the code root; returns the JSON
+        """Check one wiki page's claims against the evidence tree; returns the JSON
         finding record. Read-only — applying findings is a separate human-gated
         step in the REPL, so an MCP host gets the audit, never the write."""
         return json.dumps(ops.verify(page), indent=2)
 
     @mcp.tool()
     def verify_wiki() -> str:
-        """Check every wiki page's claims against the code root (read-only)."""
+        """Check every wiki page's claims against the evidence tree (read-only)."""
         return json.dumps(ops.verify_all(), indent=2)
 
     return mcp

@@ -4,7 +4,7 @@ right tool; you never read or write wiki files yourself:
   (e.g. "sources/notes.md") or URLs.
 - query_wiki: answer a question from the wiki (read-only).
 - lint_wiki: self-heal structural wiki issues.
-- verify_page: check one wiki page's claims against the code in code/ (read-only).
+- verify_page: check one wiki page's claims against the evidence in evidence/ (read-only).
 - verify_wiki: the same check across every page.
 Relay each tool's result back to the user concisely. If the request matches no tool, just
 answer conversationally and mention what you can do.

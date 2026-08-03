@@ -93,6 +93,27 @@ def test_write_file_into_sources_cannot_touch_the_raw_source(prims, tmp_path):
     assert (tmp_path / "wiki" / "sources" / "notes.txt").read_text() == "overwrite attempt"
 
 
+def test_evidence_tree_is_read_only_and_says_so_usefully(tmp_path):
+    """The third tree is read-only in the primitive layer, not by convention
+    (ADR 0018, upheld by ADR 0026) — and a write aimed at it is redirected into
+    the wiki, so the evidence on disk is untouched either way (ADR 0024)."""
+    wiki, sources, evidence = (tmp_path / n for n in ("wiki", "sources", "evidence"))
+    for d in (wiki, sources, evidence):
+        d.mkdir()
+    (evidence / "leave-policy.md").write_text("25 days\n", encoding="utf-8")
+    prims = Primitives(LocalStore(wiki), sources, evidence)
+
+    assert prims.read_file("evidence/leave-policy.md") == "25 days\n"
+    prims.write_file("evidence/leave-policy.md", "20 days")
+    assert (evidence / "leave-policy.md").read_text() == "25 days\n"
+    assert (wiki / "evidence" / "leave-policy.md").read_text() == "20 days"
+
+    # Unconfigured, the error names the setting to fix rather than the failure.
+    bare = Primitives(LocalStore(wiki), sources)
+    with pytest.raises(SandboxError, match="EVIDENCE_DIR"):
+        bare.read_file("evidence/leave-policy.md")
+
+
 def test_write_file_assumes_wiki_when_the_root_is_missing(prims, tmp_path):
     # The phantom-page bug: the prompt teaches "services/x.md", write_file wanted
     # "wiki/services/x.md", every call errored and the model narrated success.

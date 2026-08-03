@@ -88,7 +88,7 @@ def _verify_baseline(ops, prims) -> None:
             continue
         text = prims.store.read(record["page"])
         applied = okf.apply_findings(text, record["findings"], commit=record["commit"],
-                                     code_dir=prims.code_dir)
+                                     evidence_dir=prims.evidence_dir)
         prims.write_file(f"wiki/{record['page']}", applied)
         refresh_index_badges(prims, [record["page"]])
 

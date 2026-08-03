@@ -21,11 +21,11 @@ ROUTER_TOOLS = [
     tool_spec("query_wiki", "Answer a question from the wiki (read-only).",
               {"question": STR}, ["question"]),
     tool_spec("lint_wiki", "Self-heal structural wiki issues.", {}, []),
-    tool_spec("verify_page", "Check one wiki page's claims against the code root "
-              "(read-only). Pass its path, e.g. 'services/payments.md'.",
+    tool_spec("verify_page", "Check one wiki page's claims against the evidence "
+              "tree (read-only). Pass its path, e.g. 'services/payments.md'.",
               {"page": STR}, ["page"]),
-    tool_spec("verify_wiki", "Check every wiki page's claims against the code root "
-              "(read-only).", {}, []),
+    tool_spec("verify_wiki", "Check every wiki page's claims against the evidence "
+              "tree (read-only).", {}, []),
 ]
 
 
@@ -183,7 +183,7 @@ class Router:
                         f"wiki/{rel}",
                         okf.apply_findings(page, record["findings"],
                                            commit=record["commit"],
-                                           code_dir=self.prims.code_dir))
+                                           evidence_dir=self.prims.evidence_dir))
                 except (SandboxError, FileNotFoundError, OSError) as e:
                     skipped.append(f"{rel} ({e})")
                     continue

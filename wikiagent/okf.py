@@ -204,35 +204,42 @@ def page_status(findings: list[dict]) -> str:
 
 
 # A `path:line` citation embedded in a found_at/reachable_from string, e.g.
-# "code/PaymentService.java:47" or "code/PaymentController.java:52". A field
-# that names no such pair (an "unreachable" statement, "not found in code/")
+# "evidence/PaymentService.java:47" or "evidence/leave-policy.md:12". A field
+# that names no such pair (an "unreachable" statement, "not found in evidence/")
 # has nothing to excerpt — that is not a bad citation, just not one.
 _CITATION_RE = re.compile(r"([^\s:]+\.\w+):(\d+)")
 EXCERPT_WINDOW = 3  # lines of context on each side of the cited line (ticket 08)
 
 
-def _code_excerpt(code_dir: Path | None, citation: str) -> str:
+def _evidence_excerpt(evidence_dir: Path | None, citation: str) -> str:
     """A fenced, indented excerpt of the lines around `citation`'s `path:line`
-    under `code_dir`, or an explicit "(excerpt unavailable ...)" marker if the
-    citation names a file:line that doesn't resolve (ADR 0023: degrade
+    under `evidence_dir`, or an explicit "(excerpt unavailable ...)" marker if
+    the citation names a file:line that doesn't resolve (ADR 0023: degrade
     visibly, never silently — the finding itself is never dropped or changed).
-    "" if `citation` names no file:line at all, or no code root is configured."""
+    "" if `citation` names no file:line at all, or no evidence tree is
+    configured."""
     m = _CITATION_RE.search(citation)
-    if not m or code_dir is None:
+    if not m or evidence_dir is None:
         return ""
-    # Citations echo the tool surface's virtual "code/..." paths (Primitives
-    # prefixes every code/ hit that way); code_dir is the real on-disk root
-    # those paths are relative TO, one level below the "code/" prefix.
-    rel_path, line = m.group(1).removeprefix("code/"), int(m.group(2))
+    # Citations echo the tool surface's virtual "evidence/..." paths (Primitives
+    # prefixes every evidence/ hit that way); evidence_dir is the real on-disk
+    # root those paths are relative TO, one level below the "evidence/" prefix.
+    rel_path, line = m.group(1).removeprefix("evidence/"), int(m.group(2))
     try:
         # The citation is model output, so it is a path the sandbox has to check
-        # like any other: `code/../../secrets.env:1` resolves outside the Code
-        # Root, and this is the one read that does not go through Primitives.
-        root = Path(code_dir).resolve()
+        # like any other: `evidence/../../secrets.env:1` resolves outside the
+        # Evidence Tree, and this is the one read not going through Primitives.
+        root = Path(evidence_dir).resolve()
         target = (root / rel_path).resolve()
         if target != root and root not in target.parents:
-            return "    (excerpt unavailable — citation points outside code/)\n"
+            return "    (excerpt unavailable — citation points outside evidence/)\n"
         text = target.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        # An evidence tree may hold binary documents (.docx, ADR 0020); reading
+        # them as text is Primitives' job, not ours, and this excerpt is a
+        # convenience. Before UnicodeDecodeError (a ValueError) had its own
+        # branch it was reported as "line not found", which is a lie about why.
+        return "    (excerpt unavailable — cited file is not plain text)\n"
     except (OSError, ValueError):
         return "    (excerpt unavailable — line not found)\n"
     src_lines = text.splitlines()
@@ -245,15 +252,15 @@ def _code_excerpt(code_dir: Path | None, citation: str) -> str:
 
 
 def render_verification(findings: list[dict], *, commit: str, when: str,
-                        status: str, code_dir: Path | None = None) -> str:
+                        status: str, evidence_dir: Path | None = None) -> str:
     """The `# Verification` section body (ADR 0019): one bullet block per
-    finding, each carrying both mandatory citations. When `code_dir` is given,
-    the found_at/reachable_from citations also carry an embedded excerpt of
-    the actual cited lines (ADR 0023)."""
+    finding, each carrying both mandatory citations. When `evidence_dir` is
+    given, the found_at/reachable_from citations also carry an embedded excerpt
+    of the actual cited lines (ADR 0023)."""
     lines = [
         VERIFICATION_HEADING,
         "",
-        f"Verified **{when}** against `code/` at commit `{commit}`. "
+        f"Verified **{when}** against `evidence/` at commit `{commit}`. "
         f"Page status: **{status}**.",
         "",
     ]
@@ -263,7 +270,7 @@ def render_verification(findings: list[dict], *, commit: str, when: str,
         supersedes = f.get("outcome") in SUPERSEDING
         for label, key in (("documented behaviour found at", "found_at"),
                            ("reachable from", "reachable_from"),
-                           ("what the code does instead", "code_says"),
+                           ("what the evidence says instead", "code_says"),
                            ("supersedes section" if supersedes
                             else "concerns section", "section")):
             value = str(f.get(key, "")).strip()
@@ -271,7 +278,7 @@ def render_verification(findings: list[dict], *, commit: str, when: str,
                 continue
             lines.append(f"  - {label}: {value}")
             if key in ("found_at", "reachable_from"):
-                excerpt = _code_excerpt(code_dir, value)
+                excerpt = _evidence_excerpt(evidence_dir, value)
                 if excerpt:
                     lines.append(excerpt.rstrip("\n"))
     return "\n".join(lines) + "\n"
@@ -318,7 +325,7 @@ def _prefix_heading(body: str, sections: set[str], tag: str) -> str:
 
 
 def apply_findings(text: str, findings: list[dict], *, commit: str,
-                   code_dir: Path | None = None) -> str:
+                   evidence_dir: Path | None = None) -> str:
     """Write a Verify record onto a page, deterministically (ADR 0018/0019).
 
     Three string operations and no judgment: set the frontmatter keys, replace
@@ -330,8 +337,8 @@ def apply_findings(text: str, findings: list[dict], *, commit: str,
     how ADR 0019's `source_docs` provenance survives a re-verify: Ingest writes
     it once from the source document, and Verify never has to know about it.
 
-    `code_dir`, when given, is the Code Root Verify checked against — passed
-    through so the Verification section can embed a code excerpt beside each
+    `evidence_dir`, when given, is the Evidence Tree Verify checked against —
+    passed through so the Verification section can embed an excerpt beside each
     citation (ADR 0023). Omitted, citations render as before this ADR: plain
     `path:line` text with no excerpt attempted.
     """
@@ -350,7 +357,7 @@ def apply_findings(text: str, findings: list[dict], *, commit: str,
     body = _replace_section(
         body, VERIFICATION_HEADING,
         render_verification(findings, commit=commit, when=when, status=status,
-                            code_dir=code_dir))
+                            evidence_dir=evidence_dir))
     # sort_keys=False keeps the page's original key order; new keys land at the end.
     header = _dump_frontmatter(fm)
     return f"---\n{header}\n---\n\n{body.lstrip()}"

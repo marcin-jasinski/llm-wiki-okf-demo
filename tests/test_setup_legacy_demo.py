@@ -59,8 +59,8 @@ def test_verify_baseline_applies_findings_and_refreshes_the_badge(tmp_path, caps
                      "---\ntype: Concept\ntitle: Payments\n---\n\n# Invoice creation\n\nx\n")
     prims.write_file("wiki/index.md",
                      "* [Payments](/services/payments.md) - x\n")
-    findings = [{"claim": "x", "outcome": "confirmed", "found_at": "code/x.java:1",
-                "reachable_from": "code/y.java:2"}]
+    findings = [{"claim": "x", "outcome": "confirmed", "found_at": "evidence/x.java:1",
+                "reachable_from": "evidence/y.java:2"}]
     ops = _FakeOps(records={
         "services/payments.md": {"page": "services/payments.md", "commit": "abc",
                                  "findings": findings},

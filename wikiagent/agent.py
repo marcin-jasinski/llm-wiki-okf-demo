@@ -112,7 +112,7 @@ TOOL_SPECS = {
     "read_file": tool_spec(
         "read_file",
         "Read a file. Paths start with wiki/ (the wiki), sources/ (read-only raw "
-        "sources) or code/ ({evidence}). Always returns plain text: "
+        "sources) or evidence/ ({evidence}). Always returns plain text: "
         "binary formats (e.g. .docx) are converted automatically. Never refuse a "
         "file based on its extension — always call this tool first.",
         {"path": STR},
@@ -129,19 +129,19 @@ TOOL_SPECS = {
     ),
     "list_dir": tool_spec(
         "list_dir",
-        "List a directory under wiki/, sources/ or code/ ({evidence}). "
+        "List a directory under wiki/, sources/ or evidence/ ({evidence}). "
         "Subdirectories end with '/'. "
         "Pass recursive=true to get the whole subtree in one call — always do that "
-        "for code/, whose package directories are deep.",
+        "for evidence/, whose directories are often deep.",
         {"path": STR, "recursive": {"type": "boolean"}},
         ["path"],
     ),
     "grep": tool_spec(
         "grep",
-        "Regex-search file contents. Returns path:line:text hits. The code/ root "
+        "Regex-search file contents. Returns path:line:text hits. The evidence/ root "
         "holds {evidence}.",
         {"pattern": STR,
-         "root": {"type": "string", "enum": ["wiki", "sources", "code"]}},
+         "root": {"type": "string", "enum": ["wiki", "sources", "evidence"]}},
         ["pattern"],
     ),
     "fetch_url": tool_spec(
@@ -358,19 +358,19 @@ def run_tool_loop(client, model: str, messages: list, tools: list, dispatch,
     return stopped
 
 
-def _git_dir(code_dir) -> Path | None:
-    """The .git directory governing code_dir, or None if it isn't in a repo."""
-    if not code_dir:
+def _git_dir(evidence_dir) -> Path | None:
+    """The .git directory governing evidence_dir, or None if it isn't in a repo."""
+    if not evidence_dir:
         return None
-    start = Path(code_dir).resolve()
+    start = Path(evidence_dir).resolve()
     for d in (start, *start.parents):
         if (d / ".git").is_dir():
             return d / ".git"
     return None
 
 
-def git_head(code_dir) -> str:
-    """The code root's current commit, read straight out of .git (ADR 0018).
+def git_head(evidence_dir) -> str:
+    """The Evidence Tree's current commit, read straight out of .git (ADR 0018).
 
     No git binary and no subprocess: ADR 0004 keeps the agent from *mutating*
     git state, and a revision string is a file read. Never an LLM tool — the
@@ -378,11 +378,12 @@ def git_head(code_dir) -> str:
     repo, a worktree's .git file, a packed ref we can't resolve) is "unknown",
     which is a legitimate stamp: Verify still runs, it just can't say against what.
 
-    Searches upward for .git the way git itself does: CODE_DIR is usually a
+    Searches upward for .git the way git itself does: EVIDENCE_DIR is usually a
     module or service subdirectory, not the repo root, and a subdirectory is at
-    its repository's commit.
+    its repository's commit. An evidence tree that is not a repository at all —
+    a directory of published policy documents — simply stamps "unknown".
     """
-    git = _git_dir(code_dir)
+    git = _git_dir(evidence_dir)
     if git is None:
         return "unknown"
     try:
@@ -590,7 +591,7 @@ def render_answer_html(answer_md: str, store) -> Path:
     return answer_path
 
 
-# Outcomes that assert something about the code, and so must carry both
+# Outcomes that assert something about the evidence, and so must carry both
 # citations to be believed (ADR 0018: reachability is enforced by the output
 # schema, not the prompt). `undetermined` makes no such assertion.
 _CITED_OUTCOMES = {"confirmed", "drifted", "unreachable"}
@@ -745,11 +746,11 @@ class Operations:
         return answer
 
     def verify(self, page: str) -> dict:
-        """Check one page's claims against the code root (ADR 0018). Read-only:
-        the returned record is applied by a separate deterministic step, never
-        by the model. One page per call so the iteration budget is per-page."""
+        """Check one page's claims against the Evidence Tree (ADR 0018/0026).
+        Read-only: the returned record is applied by a separate deterministic
+        step, never by the model. One page per call so the budget is per-page."""
         rel = page.replace("\\", "/").strip("/").removeprefix("wiki/")
-        commit = git_head(self.prims.code_dir)
+        commit = git_head(self.prims.evidence_dir)
         raw = self._loop("verify", f"Verify this page: wiki/{rel}",
                          ["read_file", "list_dir", "grep"])
         record = parse_record(raw)

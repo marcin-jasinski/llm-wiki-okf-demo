@@ -60,11 +60,12 @@ script.
 
 ## Setup
 
-On top of `docs/demo.md`'s `.env`, add the Code Root Verify reads (ADR 0018;
-always local disk, even when `WIKI_BACKEND=xwiki`):
+On top of `docs/demo.md`'s `.env`, add the Evidence Tree Verify reads (ADR 0018,
+ADR 0026; always local disk, even when `WIKI_BACKEND=xwiki`). Here it is a
+source checkout, so the agent sees `demo/code/` through the `evidence/` root:
 
 ```
-CODE_DIR=<repo>/demo/code
+EVIDENCE_DIR=<repo>/demo/code
 ```
 
 This walkthrough targets the **xWiki backend** — `WIKI_BACKEND=xwiki` plus the
@@ -114,7 +115,7 @@ page tree.
 
 This runs one `verify()` call per concept page (ADR 0018 — a shared iteration
 budget across pages would silently exhaust and report "no drift found"), each
-exploring `code/` independently. The five claims engineered into the docs, and
+exploring `evidence/` independently. The five claims engineered into the docs, and
 the outcome each must produce:
 
 | # | Documented claim (2019) | Reality in code | Outcome |

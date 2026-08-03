@@ -92,7 +92,7 @@ def test_deprecated_and_superseded_are_independent_tags():
     """The two facts can land on the same heading (ADR 0022) — a page can be
     both Verify-drifted and human-superseded on the same section."""
     findings = [{"claim": "x", "outcome": "drifted", "section": "Invoice creation",
-                "found_at": "code/x.java:1", "reachable_from": "code/y.java:2"}]
+                "found_at": "evidence/x.java:1", "reachable_from": "evidence/y.java:2"}]
     drifted = okf.apply_findings(OLD_PAGE, findings, commit="abc")
     both = okf.apply_supersession(drifted, "Invoice creation", new_page="x.md")
     assert "[DEPRECATED]" in both and "[SUPERSEDED]" in both

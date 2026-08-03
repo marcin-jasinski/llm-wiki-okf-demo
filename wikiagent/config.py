@@ -29,8 +29,9 @@ class Settings:
     lmstudio_model: str
     wiki_backend: str
     xwiki: dict
-    # Optional: only Verify uses it (ADR 0018), so a wiki-only setup needs no CODE_DIR.
-    code_dir: Path | None = None
+    # Optional: only Verify uses it (ADR 0018), so a wiki-only setup needs no
+    # EVIDENCE_DIR.
+    evidence_dir: Path | None = None
     # Optional Domain Pack (ADR 0025): a directory of prompt overrides. Carried
     # here so a caller can see and report which pack is active; the prompts
     # themselves are resolved from $DOMAIN_DIR per call in agent.load_prompt,
@@ -51,6 +52,10 @@ def load_settings() -> Settings:
     if missing:
         raise SystemExit(f"missing required .env settings: {', '.join(missing)} "
                          "(copy .env.example to .env and fill it in)")
+    # CODE_DIR is still accepted as a synonym for EVIDENCE_DIR (ADR 0026): a
+    # rename that silently disables Verify in an existing .env is a worse bug
+    # than a redundant setting.
+    evidence_dir = os.getenv("EVIDENCE_DIR") or os.getenv("CODE_DIR")
     wiki_backend = os.getenv("WIKI_BACKEND", "local")
     if wiki_backend == "xwiki":
         missing_x = [k for k in ("XWIKI_BASE_URL", "XWIKI_USER", "XWIKI_PASSWORD",
@@ -62,7 +67,7 @@ def load_settings() -> Settings:
         raw_sources_dir=Path(os.environ["RAW_SOURCES_DIR"]),
         # Optional: only the Verify Operation needs it, and it stays local disk
         # even when the wiki lives on xWiki (ADR 0018).
-        code_dir=Path(os.environ["CODE_DIR"]) if os.getenv("CODE_DIR") else None,
+        evidence_dir=Path(evidence_dir) if evidence_dir else None,
         domain_dir=Path(os.environ["DOMAIN_DIR"]) if os.getenv("DOMAIN_DIR") else None,
         llm_backend=os.getenv("LLM_BACKEND", "openrouter"),
         model_name=os.environ["MODEL_NAME"],
@@ -95,6 +100,6 @@ def build():
     s = load_settings()
     client = make_client(s)
     store = make_store(s.wiki_backend, wiki_dir=s.wiki_dir, xwiki=s.xwiki)
-    prims = Primitives(store, s.raw_sources_dir, s.code_dir)
+    prims = Primitives(store, s.raw_sources_dir, s.evidence_dir)
     ops = Operations(prims, client, model=s.model)
     return s, client, prims, ops

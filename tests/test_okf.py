@@ -121,8 +121,8 @@ def test_verified_page_survives_clean_frontmatter_round_trip():
     page = f"---\n{yaml.safe_dump(fm, sort_keys=False, allow_unicode=True)}---\n{body}"
 
     verified = apply_findings(page, [{"claim": "c", "outcome": "confirmed",
-                                      "found_at": "code/P.java:1",
-                                      "reachable_from": "code/Q.java:2"}],
+                                      "found_at": "evidence/P.java:1",
+                                      "reachable_from": "evidence/Q.java:2"}],
                               commit="abc1234")
     stored = clean_frontmatter(verified)          # what write_file does
     assert parse_frontmatter(stored)[0]["status"] == "active"

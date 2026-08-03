@@ -1,5 +1,5 @@
-"""Verify Operation: the code sandbox root, the finding record, and the
-deterministic apply step (ADR 0018, ADR 0019)."""
+"""Verify Operation: the evidence sandbox root, the finding record, and the
+deterministic apply step (ADR 0018, ADR 0019, ADR 0026)."""
 
 import json
 
@@ -29,64 +29,64 @@ A capture is refused unless the payment is AUTHORISED.
 
 FINDINGS = [
     {"claim": "Payments calls POST /api/v1/invoices synchronously",
-     "outcome": "drifted", "found_at": "code/legacy/InvoiceRestClient.java:19",
+     "outcome": "drifted", "found_at": "evidence/legacy/InvoiceRestClient.java:19",
      "reachable_from": "nothing — class is @Deprecated with no call sites",
-     "code_says": "publishes InvoiceRequestedEvent at code/PaymentService.java:59",
+     "code_says": "publishes InvoiceRequestedEvent at evidence/PaymentService.java:59",
      "section": "Invoice creation"},
     {"claim": "A capture is refused unless AUTHORISED", "outcome": "confirmed",
-     "found_at": "code/PaymentService.java:47",
-     "reachable_from": "code/PaymentController.java:52"},
+     "found_at": "evidence/PaymentService.java:47",
+     "reachable_from": "evidence/PaymentController.java:52"},
 ]
 
 
 @pytest.fixture
 def prims(tmp_path):
-    wiki, sources, code = (tmp_path / n for n in ("wiki", "sources", "code"))
-    for d in (wiki, sources, code):
+    wiki, sources, evidence = (tmp_path / n for n in ("wiki", "sources", "evidence"))
+    for d in (wiki, sources, evidence):
         d.mkdir()
-    (code / "PaymentService.java").write_text("class PaymentService {}\n", encoding="utf-8")
+    (evidence / "PaymentService.java").write_text("class PaymentService {}\n", encoding="utf-8")
     (wiki / "services").mkdir()
     (wiki / "services" / "payments.md").write_text(PAGE, encoding="utf-8")
-    return Primitives(LocalStore(wiki), sources, code)
+    return Primitives(LocalStore(wiki), sources, evidence)
 
 
-# --- the code root is real, and read-only --------------------------------
+# --- the evidence tree is real, and read-only ----------------------------
 
-def test_reads_code_root(prims):
-    assert "PaymentService" in prims.read_file("code/PaymentService.java")
+def test_reads_evidence_tree(prims):
+    assert "PaymentService" in prims.read_file("evidence/PaymentService.java")
 
 
-def test_write_file_cannot_reach_code_root(prims, tmp_path):
+def test_write_file_cannot_reach_the_evidence_tree(prims, tmp_path):
     # A rootless/read-only-rooted write is redirected INTO the wiki rather than
-    # rejected (ADR 0024) — the guarantee that matters is that the code checkout
+    # rejected (ADR 0024) — the guarantee that matters is that the evidence tree
     # on disk is untouched, not that an error was raised.
-    prims.write_file("code/PaymentService.java", "hacked")
-    assert (tmp_path / "code" / "PaymentService.java").read_text() == "class PaymentService {}\n"
-    assert (tmp_path / "wiki" / "code" / "PaymentService.java").read_text() == "hacked"
+    prims.write_file("evidence/PaymentService.java", "hacked")
+    assert (tmp_path / "evidence" / "PaymentService.java").read_text() == "class PaymentService {}\n"
+    assert (tmp_path / "wiki" / "evidence" / "PaymentService.java").read_text() == "hacked"
 
 
-def test_grep_searches_code_root(prims):
-    hits = prims.grep("PaymentService", root="code")
-    assert hits == ["code/PaymentService.java:1:class PaymentService {}"]
+def test_grep_searches_the_evidence_tree(prims):
+    hits = prims.grep("PaymentService", root="evidence")
+    assert hits == ["evidence/PaymentService.java:1:class PaymentService {}"]
 
 
-def test_code_root_unconfigured_is_a_clear_error(tmp_path):
+def test_evidence_tree_unconfigured_is_a_clear_error(tmp_path):
     p = Primitives(LocalStore(tmp_path), tmp_path)
-    with pytest.raises(SandboxError, match="CODE_DIR"):
-        p.read_file("code/whatever.java")
+    with pytest.raises(SandboxError, match="EVIDENCE_DIR"):
+        p.read_file("evidence/whatever.java")
 
 
 def test_recursive_list_dir_returns_the_subtree_in_one_call(prims, tmp_path):
-    deep = tmp_path / "code" / "com" / "meridian"
+    deep = tmp_path / "evidence" / "com" / "meridian"
     deep.mkdir(parents=True)
     (deep / "Payment.java").write_text("//", encoding="utf-8")
-    assert prims.list_dir("code", recursive=True) == [
+    assert prims.list_dir("evidence", recursive=True) == [
         "PaymentService.java", "com/", "com/meridian/", "com/meridian/Payment.java"]
 
 
 def test_grep_truncation_announces_itself(prims, tmp_path):
-    (tmp_path / "code" / "big.java").write_text("x\n" * (GREP_MAX_HITS + 5), encoding="utf-8")
-    hits = prims.grep("x", root="code")
+    (tmp_path / "evidence" / "big.java").write_text("x\n" * (GREP_MAX_HITS + 5), encoding="utf-8")
+    hits = prims.grep("x", root="evidence")
     assert len(hits) == GREP_MAX_HITS + 1
     assert "TRUNCATED" in hits[-1]
 
@@ -95,9 +95,9 @@ def test_grep_truncation_announces_itself(prims, tmp_path):
 
 def test_parse_record_tolerates_prose_and_fences():
     raw = ('Here you go:\n```json\n{"findings": [{"outcome": "confirmed", '
-           '"found_at": "code/x.py:1", "reachable_from": "code/y.py:2"}]}\n```')
+           '"found_at": "evidence/x.py:1", "reachable_from": "evidence/y.py:2"}]}\n```')
     assert parse_record(raw)["findings"] == [
-        {"outcome": "confirmed", "found_at": "code/x.py:1", "reachable_from": "code/y.py:2"}]
+        {"outcome": "confirmed", "found_at": "evidence/x.py:1", "reachable_from": "evidence/y.py:2"}]
 
 
 def test_parse_record_reports_garbage_instead_of_raising():
@@ -115,7 +115,7 @@ def test_parse_record_downgrades_uncited_claims_to_undetermined(outcome):
 
 def test_parse_record_keeps_a_fully_cited_outcome():
     raw = json.dumps({"findings": [
-        {"outcome": "unreachable", "found_at": "code/x.py:1",
+        {"outcome": "unreachable", "found_at": "evidence/x.py:1",
          "reachable_from": "nothing — dead code"}]})
     assert parse_record(raw)["findings"][0]["outcome"] == "unreachable"
 
@@ -137,13 +137,13 @@ def test_verify_has_no_write_tool(prims):
     assert "write_file" not in offered and "append_log" not in offered
 
 
-def test_verify_reaches_the_code_root_through_the_tool_loop(prims):
-    """The dispatch seam: grep(root='code') and recursive list_dir must actually
-    reach the code tree when the model asks for them, not just when tests call
-    the primitives directly."""
+def test_verify_reaches_the_evidence_tree_through_the_tool_loop(prims):
+    """The dispatch seam: grep(root='evidence') and recursive list_dir must
+    actually reach the evidence tree when the model asks for them, not just when
+    tests call the primitives directly."""
     client = FakeClient([
-        msg(tool_calls=[tool_call("list_dir", {"path": "code", "recursive": True})]),
-        msg(tool_calls=[tool_call("grep", {"pattern": "PaymentService", "root": "code"},
+        msg(tool_calls=[tool_call("list_dir", {"path": "evidence", "recursive": True})]),
+        msg(tool_calls=[tool_call("grep", {"pattern": "PaymentService", "root": "evidence"},
                                   id="call_2")]),
         msg(content='{"findings": [], "summary": "checked"}'),
     ])
@@ -151,7 +151,7 @@ def test_verify_reaches_the_code_root_through_the_tool_loop(prims):
     tool_results = [m["content"] for m in client.calls[-1]["messages"]
                     if m.get("role") == "tool"]
     assert "PaymentService.java" in tool_results[0]
-    assert "code/PaymentService.java:1:" in tool_results[1]
+    assert "evidence/PaymentService.java:1:" in tool_results[1]
 
 
 def test_verify_all_gives_each_page_its_own_call(prims):
@@ -193,7 +193,7 @@ def test_apply_sets_frontmatter_and_appends_verification():
     assert fm["verified_against"] == "3f9a1c2e8b"
     assert fm["title"] == "Payments to Invoicing"  # existing keys survive
     assert "# Verification" in body
-    assert "code/PaymentService.java:59" in body
+    assert "evidence/PaymentService.java:59" in body
 
 
 def test_apply_marks_the_named_section_only():
@@ -241,15 +241,15 @@ def test_apply_output_is_still_okf_conformant():
     assert okf.check_page(okf.apply_findings(PAGE, FINDINGS, commit="abc")) == []
 
 
-# --- embedded code excerpts (ADR 0023 part A) ------------------------------
+# --- embedded evidence excerpts (ADR 0023 part A) --------------------------
 
 def test_apply_embeds_an_excerpt_for_a_resolvable_citation(tmp_path):
     (tmp_path / "PaymentController.java").write_text(
         "\n".join(f"line {n}" for n in range(1, 100)) + "\n", encoding="utf-8")
     findings = [{"claim": "x", "outcome": "confirmed",
-                "found_at": "code/PaymentController.java:52",
-                "reachable_from": "code/PaymentController.java:52"}]
-    out = okf.apply_findings(PAGE, findings, commit="abc", code_dir=tmp_path)
+                "found_at": "evidence/PaymentController.java:52",
+                "reachable_from": "evidence/PaymentController.java:52"}]
+    out = okf.apply_findings(PAGE, findings, commit="abc", evidence_dir=tmp_path)
     assert "```java" in out
     assert "line 52" in out
     assert "line 49" in out and "line 55" in out  # +/- the excerpt window
@@ -259,12 +259,12 @@ def test_apply_embeds_an_excerpt_for_a_resolvable_citation(tmp_path):
 def test_apply_degrades_visibly_on_a_line_that_does_not_resolve(tmp_path):
     (tmp_path / "PaymentController.java").write_text("only one line\n", encoding="utf-8")
     findings = [{"claim": "x", "outcome": "confirmed",
-                "found_at": "code/PaymentController.java:52",
-                "reachable_from": "code/PaymentController.java:1"}]
-    out = okf.apply_findings(PAGE, findings, commit="abc", code_dir=tmp_path)
+                "found_at": "evidence/PaymentController.java:52",
+                "reachable_from": "evidence/PaymentController.java:1"}]
+    out = okf.apply_findings(PAGE, findings, commit="abc", evidence_dir=tmp_path)
     assert "excerpt unavailable" in out
     # the finding itself is kept, not dropped, on a bad citation
-    assert "documented behaviour found at: code/PaymentController.java:52" in out
+    assert "documented behaviour found at: evidence/PaymentController.java:52" in out
 
 
 def test_apply_no_excerpt_for_a_reachable_from_with_no_citation():
@@ -275,7 +275,7 @@ def test_apply_no_excerpt_for_a_reachable_from_with_no_citation():
     assert "excerpt unavailable" not in out
 
 
-def test_apply_without_code_dir_renders_plain_citations_only():
+def test_apply_without_an_evidence_dir_renders_plain_citations_only():
     out = okf.apply_findings(PAGE, FINDINGS, commit="abc")
     assert "```" not in out
     assert "excerpt unavailable" not in out
@@ -378,7 +378,7 @@ def test_git_head_reads_a_loose_ref(tmp_path):
 
 
 def test_git_head_searches_upward_from_a_subdirectory(tmp_path):
-    # CODE_DIR normally points at a service or module directory, not the repo
+    # EVIDENCE_DIR normally points at a service or module directory, not the repo
     # root — a subdirectory is at its repository's commit, so stamping it
     # "unknown" would leave every finding unattributable
     git = tmp_path / ".git" / "refs" / "heads"
@@ -390,15 +390,38 @@ def test_git_head_searches_upward_from_a_subdirectory(tmp_path):
     assert git_head(module) == "3f9a1c2e8b"
 
 
-def test_code_excerpt_refuses_a_citation_that_escapes_the_code_root(tmp_path):
-    # The citation is model output, and this is the one code read that does not
-    # go through the Primitives sandbox.
-    code = tmp_path / "code"
-    (code / "svc").mkdir(parents=True)
-    (code / "svc" / "app.java").write_text("line one\nline two\n", encoding="utf-8")
+def test_excerpt_refuses_a_citation_that_escapes_the_evidence_tree(tmp_path):
+    # The citation is model output, and this is the one evidence read that does
+    # not go through the Primitives sandbox.
+    evidence = tmp_path / "evidence"
+    (evidence / "svc").mkdir(parents=True)
+    (evidence / "svc" / "app.java").write_text("line one\nline two\n", encoding="utf-8")
     (tmp_path / "secrets.env").write_text("OPENROUTER_API_KEY=sk-real\n", encoding="utf-8")
-    out = okf._code_excerpt(code, "code/../secrets.env:1")
+    out = okf._evidence_excerpt(evidence, "evidence/../secrets.env:1")
     assert "sk-real" not in out
-    assert "outside code/" in out
+    assert "outside evidence/" in out
     # a legitimate citation still resolves
-    assert "line two" in okf._code_excerpt(code, "code/svc/app.java:2")
+    assert "line two" in okf._evidence_excerpt(evidence, "evidence/svc/app.java:2")
+
+
+def test_excerpt_of_a_binary_evidence_document_says_why(tmp_path):
+    """ADR 0026: an evidence tree may hold .docx. `_read_local`'s conversion is
+    a Primitives method and this read goes straight to disk, so the excerpt has
+    to degrade — visibly, and saying the real reason (ADR 0023)."""
+    (tmp_path / "handbook.docx").write_bytes(b"PK\x03\x04\xff\xfe binary")
+    out = okf._evidence_excerpt(tmp_path, "evidence/handbook.docx:3")
+    assert "excerpt unavailable" in out and "not plain text" in out
+
+
+def test_evidence_dir_accepts_the_old_code_dir_setting(monkeypatch, tmp_path):
+    """A rename that silently disables Verify in an existing .env is worse than
+    a redundant setting (ADR 0026)."""
+    from wikiagent.config import load_settings
+    for var in ("EVIDENCE_DIR", "DOMAIN_DIR"):
+        monkeypatch.delenv(var, raising=False)
+    for var, value in (("WIKI_DIR", str(tmp_path)), ("RAW_SOURCES_DIR", str(tmp_path)),
+                       ("MODEL_NAME", "m"), ("CODE_DIR", str(tmp_path / "legacy"))):
+        monkeypatch.setenv(var, value)
+    assert load_settings().evidence_dir == tmp_path / "legacy"
+    monkeypatch.setenv("EVIDENCE_DIR", str(tmp_path / "current"))
+    assert load_settings().evidence_dir == tmp_path / "current"  # the new name wins
