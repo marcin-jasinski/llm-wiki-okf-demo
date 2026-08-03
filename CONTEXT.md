@@ -16,12 +16,12 @@ _Avoid_: uploads, inbox, raw/ (no longer a fixed subfolder name — it's its own
 One of the agent's four high-level capabilities — Ingest, Query, Lint, Verify. Exposed uniformly as callable tools to both the Router and the MCP server, so every entry point shares identical behavior.
 _Avoid_: command, mode
 
-**Code Root** (`CODE_DIR`):
-The third virtual tree, `code/` — a local source checkout the Verify Operation reads to check what the wiki claims against what the code does. Read-only to the agent, enforced in the primitive layer like the Raw Sources Directory. Never pluggable: always local disk, even when the wiki lives on xWiki (ADR 0018).
-_Avoid_: repo, src, codebase directory
+**Evidence Tree** (`EVIDENCE_DIR`):
+The third virtual tree, `evidence/` — the authoritative corpus the Verify Operation reads to check what the wiki claims against what is actually the case. A source checkout in this repo's own demo; a set of published policy documents, statutes or standards in another domain. What it holds is the Domain Pack's to say (ADR 0026); that it is read-only is not — enforced in the primitive layer like the Raw Sources Directory. Never pluggable: always local disk, even when the wiki lives on xWiki (ADR 0018).
+_Avoid_: code root / `code/` (the pre-ADR-0026 name — it asserted the domain is software), repo, src, corpus
 
 **Finding**:
-One verified claim produced by Verify, carrying its outcome — `confirmed`, `drifted`, `unreachable`, or `undetermined` — plus two mandatory citations: where the documented thing was found, and what proves it reachable. `confirmed` means the doc matches live, reachable code; `undetermined` means Verify could not establish either way and refuses to guess. Collapsing those two is the failure mode the schema exists to prevent (ADR 0018).
+One verified claim produced by Verify, carrying its outcome — `confirmed`, `drifted`, `unreachable`, or `undetermined` — plus two mandatory citations: where the documented thing was found in the Evidence Tree, and what proves it in force. `confirmed` means the doc matches evidence that is present and in force; `undetermined` means Verify could not establish either way and refuses to guess. Collapsing those two is the failure mode the schema exists to prevent (ADR 0018).
 _Avoid_: issue, violation, drift (alone — drift is one of four outcomes, not the category)
 
 **Verification Section**:
@@ -29,8 +29,8 @@ The `# Verification` block appended to a concept page, holding one bullet per Fi
 _Avoid_: drift report, audit block
 
 **Reachability**:
-Whether a documented code path is actually called by anything live. Established by finding a call site, not by finding the documented string — a `@Deprecated` class nothing constructs will match a grep for the endpoint it names while describing behavior the system no longer has. Verify's `unreachable` outcome is exactly this case.
-_Avoid_: liveness, usage
+Whether a documented thing is actually in force, as opposed to merely present in the Evidence Tree. Established by finding what puts it in force, never by finding the documented string — a `@Deprecated` class nothing constructs will match a grep for the endpoint it names while describing behavior the system no longer has, and a repealed clause is still printed in the statute book. Verify's `unreachable` outcome is exactly this case. The name is software-flavored and the concept is not; it was kept over `not in force` because renaming it would migrate every applied Verification section (ADR 0026).
+_Avoid_: liveness, usage, presence (that's the thing reachability is defined against)
 
 **Router**:
 The top-level tool-calling loop behind the interactive REPL. Its LLM-facing tools are the four Operations; it interprets the user's natural language and decides which to invoke. Distinct from the inner tool loop each Operation runs over the file primitives (read_file/write_file/list_dir/grep/fetch_url). Filing the last Query answer into the wiki verbatim is a separate, deterministic (non-LLM) REPL step — a y/n prompt shown after every Query answer, not a Router tool (ADR 0006, amended by ADR 0014).
@@ -53,8 +53,12 @@ Our thin, agent-agnostic MCP server exposing generic xWiki page tools (`get_page
 _Avoid_: conflating it with the Operations MCP server
 
 **Wiki Conventions doc** (`AGENTS.md`):
-An optional file at the Wiki Repo root, supplied by whoever owns that repo, appended to the agent's baked-in system prompt to add domain-specific guidance (preferred concept types, tag taxonomy, etc). Realizes the LLM Wiki spec's "schema" layer.
+An optional file at the Wiki Repo root, supplied by whoever owns that repo, appended to the system prompt to add wiki-specific guidance (page kinds, directory/type table, title and slug rules). Realizes the LLM Wiki spec's "schema" layer. Distinct from the Domain Pack and deliberately not absorbed into it: this belongs to the wiki and travels with it — on the xWiki backend it is a live page an editor can read — while the pack belongs to whoever runs the agent (ADR 0025).
 _Avoid_: schema — OKF already reserves "Schema" for the `# Schema` body heading (an asset's columns/fields); reusing it for this file would collide with that meaning.
+
+**Domain Pack** (`DOMAIN_DIR`):
+A directory of Markdown files overriding the agent's prompts — one per Operation, plus the shared conventions preamble and the one-line description of what the Evidence Tree holds. Any file it omits falls back to the built-in shipped in `wikiagent/prompts/`, so a pack may be a single file. It carries the *method* a domain needs (how Ingest decides a source deserves its own page, what Verify treats as proof); the Wiki Conventions doc carries the *taxonomy*. Read at call time, so an edit takes effect on the next turn (ADR 0025).
+_Avoid_: plugin, profile, theme, config (it is prose, not settings)
 
 **Supersession**:
 The explicit, wiki-stated fact that a newer document corrects a specific claim on an older
