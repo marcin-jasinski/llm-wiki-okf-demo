@@ -148,8 +148,9 @@ def test_the_reason_reaches_the_log(prims):
     """`reason` is never read by code — it exists so an operator can see why the
     model thought a page was worth checking (ADR 0027)."""
     ops = Operations(prims, _ingest_client([VERIFY_REPLY]), model="m")
-    ops.ingest("sources/onboarding.md")
+    report = ops.ingest("sources/onboarding.md")
     assert "the source cites a figure" in prims.store.read("log.md")
+    assert "the source cites a figure" in report
 
 
 def test_a_failing_verify_does_not_lose_the_ingest(prims):

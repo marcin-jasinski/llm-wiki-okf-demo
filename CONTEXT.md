@@ -21,7 +21,7 @@ The third virtual tree, `evidence/` — the authoritative corpus the Verify Oper
 _Avoid_: code root / `code/` (the pre-ADR-0026 name — it asserted the domain is software), repo, src, corpus
 
 **Finding**:
-One verified claim produced by Verify, carrying its outcome — `confirmed`, `drifted`, `unreachable`, or `undetermined` — plus two mandatory citations: where the documented thing was found in the Evidence Tree, and what proves it in force. `confirmed` means the doc matches evidence that is present and in force; `undetermined` means Verify could not establish either way and refuses to guess. Collapsing those two is the failure mode the schema exists to prevent (ADR 0018).
+One verified claim produced by Verify, carrying its outcome — `confirmed`, `drifted`, `unreachable`, or `undetermined` — plus two mandatory citations: where the documented thing was found in the Evidence Tree (`found_at`), and what proves it in force (`reachable_from`). A `drifted` or `unreachable` finding also carries `code_says` — what the evidence says instead. That third key kept its software-flavoured name for the same migration reason `reachable_from` did (ADR 0026); it renders as "what the evidence says instead" and means exactly that in every domain. `confirmed` means the doc matches evidence that is present and in force; `undetermined` means Verify could not establish either way and refuses to guess. Collapsing those two is the failure mode the schema exists to prevent (ADR 0018).
 _Avoid_: issue, violation, drift (alone — drift is one of four outcomes, not the category)
 
 **Verification Section**:

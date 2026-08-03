@@ -212,10 +212,8 @@ class Router:
         # writes, because append_log consumes (clears) the accumulator it reads.
         with self.lock:
             for sup in self.pending_supersessions:
-                old_rel = str(sup.get("old_page", "")).replace("\\", "/").strip("/") \
-                    .removeprefix("wiki/")
-                new_rel = str(sup.get("new_page", "")).replace("\\", "/").strip("/") \
-                    .removeprefix("wiki/")
+                old_rel = okf.page_rel(sup.get("old_page"))
+                new_rel = okf.page_rel(sup.get("new_page"))
                 section = str(sup.get("section", ""))
                 try:
                     old_text = self.prims.store.read(old_rel)

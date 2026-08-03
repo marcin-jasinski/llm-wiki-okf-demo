@@ -5,8 +5,8 @@ company's signed, published policy documents; the wiki holds the derived "how we
 work here" pages, written from the kind of secondary accounts a company really produces —
 an onboarding note, a team-wiki page written from memory, a manager's summary email.
 
-Drift is legible at a glance: the sources say `20 days` of annual leave, the signed policy
-says `25`.
+A `drifted` finding is legible at a glance here: the sources say `20 days` of annual leave,
+the signed policy says `25`.
 
 ## Swapping domains
 

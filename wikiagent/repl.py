@@ -78,8 +78,16 @@ def _ask(prompt: str) -> bool:
 
 def maybe_prompt_save(router: Router) -> None:
     """After a query_wiki answer, ask y/n to file it (ADR 0014)."""
-    if router.awaiting_save and _ask(SAVE_PROMPT):
+    if not router.awaiting_save:
+        return
+    if _ask(SAVE_PROMPT):
         print(router.file_last_answer())
+    else:
+        # "n" is an answer, not a deferral — the same rule the apply and
+        # supersede prompts follow. It matters here because a bare Enter now
+        # runs the prompt steps too, so a declined answer left armed would
+        # re-offer itself on every empty line.
+        router.awaiting_save = False
 
 
 def maybe_prompt_apply(router: Router) -> None:
@@ -147,18 +155,22 @@ def main():
     try:
         while True:
             text = input(PROMPT).strip()
-            if not text:
-                continue
             if text.lower() in ("exit", "quit"):
                 break
-            # The trust boundary for the session: a failed turn (network blip,
-            # provider error, a bug in one Operation) must cost that turn, not
-            # the REPL and the conversation history with it.
-            try:
-                print(router.handle(text))
-            except Exception as e:
-                print(f"error: {type(e).__name__}: {e}")
-                continue
+            # An empty line still runs the y/n steps below rather than skipping
+            # straight back to the prompt. A background ingest can queue findings
+            # or a supersession while nobody is typing (ADR 0027), and pressing
+            # enter is what a human coming back to the REPL actually does — the
+            # queue was pointless if it only surfaced after a typed command.
+            if text:
+                # The trust boundary for the session: a failed turn (network blip,
+                # provider error, a bug in one Operation) must cost that turn, not
+                # the REPL and the conversation history with it.
+                try:
+                    print(router.handle(text))
+                except Exception as e:
+                    print(f"error: {type(e).__name__}: {e}")
+                    continue
             for prompt_step in (maybe_prompt_save, maybe_prompt_apply,
                                 maybe_prompt_supersede):
                 # Same boundary as handle(): a write that fails mid-apply costs

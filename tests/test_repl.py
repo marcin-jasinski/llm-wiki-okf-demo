@@ -70,6 +70,17 @@ def test_maybe_prompt_save_skips_on_no(monkeypatch):
     assert calls == []
 
 
+def test_maybe_prompt_save_forgets_a_declined_answer(monkeypatch):
+    # A bare Enter runs the y/n steps too (so a background ingest's findings
+    # surface when a human comes back), which means an offer left armed after
+    # "n" would re-ask itself on every empty line.
+    monkeypatch.setattr("builtins.input", lambda prompt: "n")
+    router = SimpleNamespace(awaiting_save=True, file_last_answer=lambda: "unused")
+    maybe_prompt_save(router)
+    assert router.awaiting_save is False
+    maybe_prompt_save(router)  # second turn: no input() left to consume
+
+
 def test_maybe_prompt_save_accepts_yes_case_insensitive(monkeypatch, capsys):
     monkeypatch.setattr("builtins.input", lambda prompt: "YES")
     router = SimpleNamespace(awaiting_save=True, file_last_answer=lambda: "filed at x")

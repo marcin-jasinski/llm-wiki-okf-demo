@@ -36,10 +36,11 @@ class Settings:
     # 0027). On by default; the tool is offered only when this is on AND an
     # evidence tree is configured, which are two different states.
     auto_verify: bool = True
-    # Optional Domain Pack (ADR 0025): a directory of prompt overrides. Carried
-    # here so a caller can see and report which pack is active; the prompts
-    # themselves are resolved from $DOMAIN_DIR per call in agent.load_prompt,
-    # which is what makes an edit land on the next turn rather than the next run.
+    # Optional Domain Pack (ADR 0025): a directory of prompt overrides. Nothing
+    # reads this field to resolve a prompt — agent.load_prompt reads $DOMAIN_DIR
+    # itself, per call, which is what makes an edit land on the next turn rather
+    # than the next run. It is here so which pack is active is visible in the
+    # one place every other setting is.
     domain_dir: Path | None = None
 
     @property

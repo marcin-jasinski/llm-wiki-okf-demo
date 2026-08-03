@@ -807,8 +807,7 @@ class Operations:
         lines = []
         known = set(self.prims.store.walk())
         for request in self.pending_verifications:
-            rel = str(request.get("page", "")).replace("\\", "/").strip("/") \
-                .removeprefix("wiki/")
+            rel = okf.page_rel(request.get("page"))
             if not rel or any(r["page"] == rel for r in self.verification_records):
                 continue  # a page asked for twice is still one Verify Operation
             if rel not in known:
@@ -820,11 +819,12 @@ class Operations:
             record = self.verify(rel)
             self.verification_records.append(record)
             line = summarize(record)
-            lines.append(line)
+            # `reason` is read by no code path (ADR 0027) — it rides in both the
+            # operator's report and log.md so a judgment call the model made
+            # leaves a trace someone can read and tune.
+            lines.append(f"{line}\n  requested because: {reason}")
             if record.get("summary"):
-                lines.append(record["summary"])
-            # `reason` is read by no code path (ADR 0027) — it is here so an
-            # operator can see why the model thought this page was worth the run.
+                lines.append(f"  {record['summary']}")
             self.prims.append_log(f"Verification (requested by ingest — {reason}): {line}")
         if not lines:
             return ""
@@ -854,7 +854,7 @@ class Operations:
         """Check one page's claims against the Evidence Tree (ADR 0018/0026).
         Read-only: the returned record is applied by a separate deterministic
         step, never by the model. One page per call so the budget is per-page."""
-        rel = page.replace("\\", "/").strip("/").removeprefix("wiki/")
+        rel = okf.page_rel(page)
         commit = git_head(self.prims.evidence_dir)
         raw = self._loop("verify", f"Verify this page: wiki/{rel}",
                          ["read_file", "list_dir", "grep"])
@@ -889,7 +889,7 @@ class Operations:
         return self._dispatch(name, args)
 
     def _reject_lint_shrink(self, path: str, content: str) -> str:
-        rel = path.replace("\\", "/").strip("/").removeprefix("wiki/")
+        rel = okf.page_rel(path)
         try:
             old = self.prims.store.read(rel)
         except (FileNotFoundError, OSError, ValueError):

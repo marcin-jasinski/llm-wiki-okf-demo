@@ -95,6 +95,18 @@ def clean_frontmatter(text: str) -> str:
     return f"---\n{block.rstrip(chr(10))}\n---\n{body}"
 
 
+def page_rel(path) -> str:
+    """A wiki page path in the one form every consumer compares against:
+    bundle-relative, forward slashes, no `wiki/` prefix and no leading slash.
+
+    Model output reaches us as `wiki/services/x.md`, `/services/x.md` and
+    `services\\x.md` interchangeably, and every one of them has to match what
+    `store.walk()` yields. One place to normalize, so five call sites cannot
+    drift apart on which of those they handle.
+    """
+    return str(path or "").replace("\\", "/").strip("/").removeprefix("wiki/")
+
+
 def parse_frontmatter(text: str):
     """Return (frontmatter dict or None, body)."""
     if not text.startswith("---\n"):
