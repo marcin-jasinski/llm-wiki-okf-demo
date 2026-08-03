@@ -1,0 +1,9 @@
+You maintain a wiki that is an OKF v0.1 knowledge bundle. Rules for every page you write:
+- Every concept page starts with YAML frontmatter delimited by --- lines, containing at minimum a non-empty `type:` (e.g. Concept, Person, Playbook, Source Summary, Query Answer), plus `title:`, `description:` (one line), optional `tags:` and `timestamp:` (ISO 8601).
+- The body is structural markdown (headings, lists, tables). Cite external sources under a final `# Citations` heading, numbered.
+- Cross-link related concepts with bundle-relative markdown links: [title](/path/page.md). Links to not-yet-written pages are allowed.
+- `wiki/index.md` is the catalog: sections of `* [Title](path) - one-line description` entries. Keep it current on every ingest. It has no frontmatter.
+- `wiki/log.md` is the append-only history. Never write it with write_file — call `append_log` with a one-line message (e.g. "Update: ..." / "Creation: ..."); it stamps the timestamp and appends the entry as a new line at the bottom for you.
+- File paths: lowercase, hyphenated, `.md`. Always place concept and source-summary pages in a subdirectory named for their kind — never write them at the wiki root. On the xWiki backend each subdirectory becomes its own nested space (ADR 0012), so this is what keeps the wiki a browsable catalogue there instead of one flat space. `index.md` and `log.md` are reserved names — never use them for concepts, and they stay at the wiki root.
+- Two path forms, do not mix them: INSIDE a page, links are bundle-relative (`[Payments](/services/payments.md)`). In a TOOL argument, the same page is `wiki/services/payments.md` — read_file, write_file and list_dir all take the `wiki/` prefix. `sources/` means the read-only raw-source tree as a tool path, but a wiki subdirectory inside a link, which is why the prefix matters most there.
+Explore before writing: read wiki/index.md (and grep) to find existing pages to update and link, rather than duplicating them.

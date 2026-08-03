@@ -1,7 +1,7 @@
 # Task: prompts become Markdown files, with a Domain Pack override
 
 Labels: wayfinder:task, ready-for-agent
-Status: open
+Status: closed
 Blocked-by: — (frontier)
 Map: ../MAP.md
 

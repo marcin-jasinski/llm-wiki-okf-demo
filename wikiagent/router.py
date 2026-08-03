@@ -9,26 +9,11 @@ import re
 import threading
 
 from wikiagent import okf
-from wikiagent.agent import (tool_spec, STR, run_tool_loop, ensure_index_entries,
-                             is_answer, refresh_index_badges, refresh_stored_links)
+from wikiagent.agent import (tool_spec, STR, load_prompt, run_tool_loop,
+                             ensure_index_entries, is_answer, refresh_index_badges,
+                             refresh_stored_links)
 from wikiagent.okf import wrap_frontmatter
 from wikiagent.primitives import SandboxError
-
-ROUTER_PROMPT = """\
-You are the router for a wiki-maintaining agent. Interpret the user's request and call the
-right tool; you never read or write wiki files yourself:
-- ingest_source: integrate a new source into the wiki. Sources are files under sources/
-  (e.g. "sources/notes.md") or URLs.
-- query_wiki: answer a question from the wiki (read-only).
-- lint_wiki: self-heal structural wiki issues.
-- verify_page: check one wiki page's claims against the code in code/ (read-only).
-- verify_wiki: the same check across every page.
-Relay each tool's result back to the user concisely. If the request matches no tool, just
-answer conversationally and mention what you can do.
-You may also see `[background]` system notes reporting a source the file watcher already
-ingested on its own. Use those to answer status questions ("are you still ingesting X?",
-"did that finish?") — never call ingest_source again for a source already reported that way
-unless the user names a new file or explicitly asks you to redo it."""
 
 ROUTER_TOOLS = [
     tool_spec("ingest_source", "Integrate a sources/ file or URL into the wiki.",
@@ -83,7 +68,7 @@ class Router:
         # ingest's proposal before the human ever saw a prompt for it. It only
         # ever clears when actually applied.
         self.pending_supersessions: list[dict] = []
-        self.messages = [{"role": "system", "content": ROUTER_PROMPT}]
+        self.messages = [{"role": "system", "content": load_prompt("router")}]
         # Background ingests the watcher thread reported since the last turn,
         # queued here rather than appended straight to self.messages: messages
         # is only ever mutated from the REPL thread this way, so a watcher
@@ -120,6 +105,11 @@ class Router:
         del self.messages[1:cut]
 
     def handle(self, text: str) -> str:
+        # Re-read per turn, like every Operation prompt (ADR 0025): the Router's
+        # system message is written once at construction and then lives on in the
+        # running history, so without this a Domain Pack edit to router.md would
+        # not land until the REPL was restarted.
+        self.messages[0]["content"] = load_prompt("router")
         self.awaiting_save = False
         self.pending_records = []
         self._trim_history()

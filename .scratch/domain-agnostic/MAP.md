@@ -55,7 +55,10 @@ passing unchanged.
 
 <!-- one line per closed ticket -->
 
-_(none closed yet)_
+- **01** — Prompts live in `wikiagent/prompts/*.md`, resolved per call through `agent.load_prompt`,
+  which prefers `$DOMAIN_DIR/<name>.md` and falls back on anything missing or unreadable.
+  `TOOL_SPECS` stayed a module constant with an unfilled `{evidence}` slot; `tools_for()` fills it
+  per Operation, so `_dispatch`'s whitelist never depends on a file read.
 
 ## Not yet specified
 

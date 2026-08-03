@@ -76,6 +76,18 @@ The wiki lives behind a pluggable Wiki Store, selected by `WIKI_BACKEND` and fix
 
 If `WIKI_DIR` has an `AGENTS.md` at its root, the agent reads it and folds it into its system prompt as domain-specific guidance on top of the baked-in OKF conventions. The demo ships one at `demo/wiki/AGENTS.md` — the page-kind taxonomy (directory ↔ `type:`, titles, slugs) that OKF deliberately leaves to the producer. It is human-owned and tracked in git, so the reset scripts treat it as baseline rather than generated content: `reset_sources.py` keeps it when clearing `demo/wiki/`, and `reset_xwiki.py` re-uploads it to the space after the wipe (a space is not the repo, so it has to be pushed back). Either reset leaves it installed, so the manual flow picks it up without `setup_legacy_demo.py`.
 
+## Pointing it at another domain
+
+Every system prompt the agent sends is a Markdown file under [`wikiagent/prompts/`](wikiagent/prompts/) — `conventions.md` (the OKF preamble), one per Operation (`ingest.md`, `query.md`, `lint.md`, `verify.md`), `router.md`, and `evidence.md`, a one-line description of what the third tree holds. A **Domain Pack** is a directory that overrides any of them by filename:
+
+```
+DOMAIN_DIR=domains/policy
+```
+
+Overrides are per file and optional — a pack that only needs Verify to know what "in force" means for a statute is one `verify.md`, and everything else falls back to the built-in. Files are read per Operation, so editing one takes effect on the next turn without restarting the REPL. A file the pack names wrong falls back rather than raising, so a typo costs that prompt and not the session. See [`docs/adr/0025`](docs/adr/0025-domain-pack.md).
+
+Two things deliberately stay put. Tool descriptions and the tool loop's nudge text are **not** overridable: every one of them encodes a guard against an observed model failure, and a pack author retuning them would silently drop protections they have no way to know about. And `AGENTS.md` stays in the wiki, not the pack — page kinds and title rules belong to whoever owns the wiki, the *method* belongs to whoever runs the agent.
+
 Sources can be markdown, plain text, or **`.docx`** — a Word file is converted to markdown (headings, lists, tables, bold) on read, so the agent ingests real legacy design documents rather than markdown stand-ins. See [`docs/adr/0020`](docs/adr/0020-docx-sources.md).
 
 ## Try it

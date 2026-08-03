@@ -3,6 +3,7 @@ loop over the six file primitives (ADR 0002, ADR 0018, README).
 """
 
 import json
+import os
 import re
 import sys
 import tempfile
@@ -65,6 +66,32 @@ MAX_ITERATIONS = 60
 
 STR = {"type": "string"}
 
+PROMPT_DIR = Path(__file__).parent / "prompts"
+
+
+def load_prompt(name: str) -> str:
+    """The text of one system prompt, from the Domain Pack if it supplies it
+    (ADR 0025).
+
+    `$DOMAIN_DIR/<name>.md` wins over the built-in `wikiagent/prompts/<name>.md`;
+    anything the pack omits — or names wrong, or leaves unreadable — falls back,
+    because a typo in a pack filename should cost that one prompt, not the REPL.
+
+    Read at call time, not at import: a file read per Operation is nothing next
+    to an LLM round trip, and it means editing a prompt takes effect on the next
+    turn instead of on the next restart, which is most of what pack authoring is.
+    DOMAIN_DIR is read from the environment here rather than threaded down from
+    Settings for the same reason — the lookup has to happen per call, and
+    `load_dotenv()` has already populated the environment by then.
+    """
+    domain_dir = os.getenv("DOMAIN_DIR")
+    if domain_dir:
+        try:
+            return (Path(domain_dir) / f"{name}.md").read_text(encoding="utf-8").strip()
+        except OSError:
+            pass
+    return (PROMPT_DIR / f"{name}.md").read_text(encoding="utf-8").strip()
+
 
 def tool_spec(name, description, params, required):
     return {
@@ -85,7 +112,7 @@ TOOL_SPECS = {
     "read_file": tool_spec(
         "read_file",
         "Read a file. Paths start with wiki/ (the wiki), sources/ (read-only raw "
-        "sources) or code/ (read-only source checkout). Always returns plain text: "
+        "sources) or code/ ({evidence}). Always returns plain text: "
         "binary formats (e.g. .docx) are converted automatically. Never refuse a "
         "file based on its extension — always call this tool first.",
         {"path": STR},
@@ -102,7 +129,8 @@ TOOL_SPECS = {
     ),
     "list_dir": tool_spec(
         "list_dir",
-        "List a directory under wiki/, sources/ or code/. Subdirectories end with '/'. "
+        "List a directory under wiki/, sources/ or code/ ({evidence}). "
+        "Subdirectories end with '/'. "
         "Pass recursive=true to get the whole subtree in one call — always do that "
         "for code/, whose package directories are deep.",
         {"path": STR, "recursive": {"type": "boolean"}},
@@ -110,7 +138,8 @@ TOOL_SPECS = {
     ),
     "grep": tool_spec(
         "grep",
-        "Regex-search file contents. Returns path:line:text hits.",
+        "Regex-search file contents. Returns path:line:text hits. The code/ root "
+        "holds {evidence}.",
         {"pattern": STR,
          "root": {"type": "string", "enum": ["wiki", "sources", "code"]}},
         ["pattern"],
@@ -139,126 +168,30 @@ TOOL_SPECS = {
     ),
 }
 
-OKF_CONVENTIONS = """\
-You maintain a wiki that is an OKF v0.1 knowledge bundle. Rules for every page you write:
-- Every concept page starts with YAML frontmatter delimited by --- lines, containing at \
-minimum a non-empty `type:` (e.g. Concept, Person, Playbook, Source Summary, Query Answer), \
-plus `title:`, `description:` (one line), optional `tags:` and `timestamp:` (ISO 8601).
-- The body is structural markdown (headings, lists, tables). Cite external sources under a \
-final `# Citations` heading, numbered.
-- Cross-link related concepts with bundle-relative markdown links: [title](/path/page.md). \
-Links to not-yet-written pages are allowed.
-- `wiki/index.md` is the catalog: sections of `* [Title](path) - one-line description` \
-entries. Keep it current on every ingest. It has no frontmatter.
-- `wiki/log.md` is the append-only history. Never write it with write_file — call \
-`append_log` with a one-line message (e.g. "Update: ..." / "Creation: ..."); it stamps \
-the timestamp and appends the entry as a new line at the bottom for you.
-- File paths: lowercase, hyphenated, `.md`. Always place concept and source-summary pages \
-in a subdirectory named for their kind (e.g. `services/`, `runbooks/`, `incidents/`, \
-`sources/`) — never write them at the wiki root. On the xWiki backend each subdirectory \
-becomes its own nested space (ADR 0012), so this is what keeps the wiki a browsable \
-catalogue there instead of one flat space. `index.md` and `log.md` are reserved names — \
-never use them for concepts, and they stay at the wiki root.
-- Two path forms, do not mix them: INSIDE a page, links are bundle-relative \
-(`[Payments](/services/payments.md)`). In a TOOL argument, the same page is \
-`wiki/services/payments.md` — read_file, write_file and list_dir all take the `wiki/` \
-prefix. `sources/` means the read-only raw-source tree as a tool path, but a wiki \
-subdirectory inside a link, which is why the prefix matters most there.
-Explore before writing: read wiki/index.md (and grep) to find existing pages to update and \
-link, rather than duplicating them."""
 
-INGEST_PROMPT = """\
-Operation: Ingest. Integrate the given source into the wiki:
-1. Read the source (read_file for sources/ paths, fetch_url for URLs).
-2. Read wiki/index.md and any related existing pages.
-3. Write or update concept pages — what is TRUE OF THE SYSTEM, synthesised across every \
-source that touches it, cross-linked both ways. A concept page is not a retelling of one \
-document. Before writing one, check what it would contain: if it would follow this source's \
-own structure section by section, or restate the document end to end, do NOT write it — the \
-source summary in step 4 already is that page, and a near-copy under a second title makes \
-the wiki look twice its size while doubling what has to be kept true. Prefer updating an \
-existing concept page, adding only what this source adds to it.
-4. Write a source summary page for the source itself (under `sources/`) — what THIS DOCUMENT \
-claims and where it came from, linking to the concept pages its claims landed on. It records \
-the document; it is not a second copy of the knowledge.
-If the source states its own provenance (a repository path, revision/commit, author, date — \
-older documents often carry a revision block), record it on every concept page you write from \
-it, as a frontmatter `source_docs:` list of one string per source, e.g. \
-`- "svn://host/arch/design.doc@r4821 — J. Kowalski, 2019-03-14"`. It is the audit trail back \
-to where a claim came from, so keep it verbatim; a flat list of strings, never nested.
-If the source CORRECTS a claim an existing page already makes (a newer document overriding an \
-older one), call record_supersession(old_page, section, new_page) — never edit the old page's \
-content yourself. old_page/section identify the existing page and its exact heading being \
-corrected; new_page is the page you write from this source. This only queues the correction for \
-human confirmation; it does not touch either page immediately.
-5. Update wiki/index.md and call append_log with a one-line summary.
-Finish with a short plain-text report of what you created and updated."""
+def tools_for(names: list[str]) -> list[dict]:
+    """The tool specs for one Operation, with the evidence-tree slot filled in.
 
-QUERY_PROMPT = """\
-Operation: Query (read-only — you have no write tool). Answer the question from the wiki:
-read wiki/index.md, grep for relevant terms, read the relevant pages, then answer.
-Your final message is the answer itself, in markdown, citing wiki pages you drew from as \
-bundle-relative links. If the wiki cannot answer, say what is missing.
-Pages carry a frontmatter `status:` and may have a `# Verification` section. If a page you \
-answer from is `drift_detected`, or the claim you are relying on sits under a heading marked \
-[DEPRECATED], say so and give the verified position instead — never repeat a superseded \
-claim as if it were current. Pass through the `path:line` code citations a Verification \
-section gives you; they are the evidence for the answer.
-A page may also carry a frontmatter `superseded_by:` (or a heading marked [SUPERSEDED]) — an \
-independent, human-authored correction, distinct from Verify's `status`. If a page or section \
-you would answer from is superseded, follow the `superseded_by` link, read that page too, and \
-answer from it instead — name both the old and the new page. A page carrying `supersedes:` is \
-itself the correction; say so and cite the page it corrects."""
+    Exactly one sentence in the tool surface is domain-specific — what the third
+    tree holds — so that noun phrase comes from `evidence.md` (ADR 0025) while
+    every other word of every description stays in code, where the guards they
+    encode cannot be retuned away by a pack author. TOOL_SPECS itself stays a
+    module constant with the slot unfilled: `_dispatch`'s `name not in
+    TOOL_SPECS` whitelist is a security boundary and must not depend on a file
+    read succeeding.
+    """
+    evidence = load_prompt("evidence")
+    specs = []
+    for name in names:
+        spec = TOOL_SPECS[name]
+        description = spec["function"]["description"]
+        if "{evidence}" in description:
+            spec = {**spec,
+                    "function": {**spec["function"],
+                                 "description": description.format(evidence=evidence)}}
+        specs.append(spec)
+    return specs
 
-LINT_PROMPT = """\
-Operation: Lint. Fix STRUCTURAL issues only, and ONLY BY ADDING — never remove or \
-reword existing prose (ADR 0007). Allowed fixes:
-- concepts mentioned across pages with no cross-reference link: insert the link inline;
-- orphan pages (no inbound links): link them from a related page;
-- non-conformant pages (missing/empty frontmatter `type`): add the missing field.
-Every page is already guaranteed to have an index.md entry — do NOT touch the catalog.
-When you edit a page, keep ALL of its existing content verbatim and only insert links or \
-frontmatter. A write_file that shrinks a page will be rejected: read the page first and \
-preserve every line.
-`wiki/AGENTS.md` is the wiki-conventions doc: it is exempt and must never be rewritten.
-Do NOT rewrite content, resolve contradictions, or judge staleness — report those instead.
-Call append_log with a one-line summary of the fixes. Finish with a plain-text report of \
-fixes and of any content-level issues you saw but deliberately left alone."""
-
-VERIFY_PROMPT = """\
-Operation: Verify (read-only — you have no write tool). Check what ONE wiki page CLAIMS \
-against what the code in code/ actually DOES.
-
-Method:
-1. Read the page. List its factual claims about the code — endpoints, message/event names, \
-data fields, dependencies, control flow. Ignore prose that makes no checkable claim.
-2. Orient in the code with list_dir(recursive=true), then grep for each claim.
-3. For EVERY claim, establish REACHABILITY before you believe it. Finding the documented \
-string in the code is NOT evidence that the documented behaviour exists: a deprecated or \
-dead class still contains the endpoint it used to call. Grep the declaring symbol; if its \
-only hits are inside its own declaring file, nothing calls it and it is dead code.
-4. Absence must be proved by reading, not by grepping. "There is no POST endpoint" means \
-you read the controller and saw only GETs — a grep that returns nothing proves nothing.
-
-Reply with ONE JSON object and no other text:
-{"findings": [{"claim": "...", "outcome": "...", "found_at": "...", \
-"reachable_from": "...", "code_says": "...", "section": "..."}], "summary": "..."}
-
-- outcome is exactly one of: confirmed | drifted | unreachable | undetermined
-  - confirmed   — the doc matches live, reachable code.
-  - drifted     — the code contradicts the doc.
-  - unreachable — the documented thing exists but nothing calls it.
-  - undetermined— you could not establish it either way from the code. SAY THIS rather \
-than guessing; a wrong "confirmed" is far worse than an honest "undetermined".
-- found_at: `path:line` where the documented thing appears, or "not found in code/".
-- reachable_from: `path:line` of a live call site, or an explicit statement that there is \
-none and why. This field is mandatory — never leave it empty.
-- code_says: for drifted/unreachable, what the code does instead, with `path:line`. If a wiki \
-page you have actually seen documents that replacement, link it too as [Title](/path/page.md) \
-— never guess a path you have not seen listed or grepped.
-- section: the exact heading text on the page this finding concerns, or "" if none.
-- summary: one plain sentence for the human.
-Cite real paths and real line numbers from your grep hits. Never invent a line number."""
 
 HTML_TEMPLATE = """<!doctype html>
 <meta charset="utf-8">
@@ -709,7 +642,7 @@ class Operations:
 
     def _system_prompt(self, operation_prompt: str) -> str:
         parts = [
-            OKF_CONVENTIONS,
+            load_prompt("conventions"),
             f"Today's date is {datetime.now().date().isoformat()}. Use it for frontmatter "
             "`timestamp:` — never invent or reuse a date from an existing page. "
             "wiki/log.md's own timestamps come from append_log automatically.",
@@ -752,17 +685,19 @@ class Operations:
                     "confirmation, not yet applied")
         return self._dispatch(name, args)
 
-    def _loop(self, operation_prompt: str, user_msg: str, tool_names: list[str],
+    def _loop(self, operation: str, user_msg: str, tool_names: list[str],
               dispatch=None, required_tool: str | None = None) -> str:
+        """Run one Operation. `operation` names its prompt file (ADR 0025) —
+        resolved here, per call, so a Domain Pack edit lands on the next turn."""
         messages = [
-            {"role": "system", "content": self._system_prompt(operation_prompt)},
+            {"role": "system", "content": self._system_prompt(load_prompt(operation))},
             {"role": "user", "content": user_msg},
         ]
         return run_tool_loop(
             self.client,
             self.model,
             messages,
-            [TOOL_SPECS[n] for n in tool_names],
+            tools_for(tool_names),
             dispatch or self._dispatch,
             required_tool=required_tool,
         )
@@ -775,7 +710,7 @@ class Operations:
         self.prims.reset_writes()
         self.pending_supersessions = []
         report = self._loop(
-            INGEST_PROMPT,
+            "ingest",
             f"Ingest this source: {source}",
             ["read_file", "write_file", "list_dir", "grep", "fetch_url", "append_log",
              "record_supersession"],
@@ -800,7 +735,7 @@ class Operations:
         # call, against a wiki that held the page. Same guard Ingest uses for
         # write_file; read_file is Query's equivalent floor, since the prompt's
         # first instruction is to read wiki/index.md.
-        answer = self._loop(QUERY_PROMPT, question, ["read_file", "list_dir", "grep"],
+        answer = self._loop("query", question, ["read_file", "list_dir", "grep"],
                             required_tool="read_file")
         # is_answer, not truthiness: a "stopped: ..." sentinel is a non-empty
         # string, and rendering it into an HTML page and popping a browser
@@ -815,7 +750,7 @@ class Operations:
         by the model. One page per call so the iteration budget is per-page."""
         rel = page.replace("\\", "/").strip("/").removeprefix("wiki/")
         commit = git_head(self.prims.code_dir)
-        raw = self._loop(VERIFY_PROMPT, f"Verify this page: wiki/{rel}",
+        raw = self._loop("verify", f"Verify this page: wiki/{rel}",
                          ["read_file", "list_dir", "grep"])
         record = parse_record(raw)
         record["page"], record["commit"] = rel, commit
@@ -882,7 +817,7 @@ class Operations:
                 "non-conformant pages — fix each one:\n" + "\n".join(problems)
             )
         report = self._loop(
-            LINT_PROMPT, user_msg,
+            "lint", user_msg,
             ["read_file", "write_file", "list_dir", "grep", "append_log"],
             dispatch=self._lint_dispatch,
         )

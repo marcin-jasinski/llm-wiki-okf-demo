@@ -406,7 +406,7 @@ def test_zero_argument_tool_call_with_empty_arguments_string(wiki):
         msg(content="listed"),
     ])
     ops = make_ops(wiki, client)
-    assert ops._loop("p", "u", ["list_dir"]) == "listed"
+    assert ops._loop("query", "u", ["list_dir"]) == "listed"
 
 
 @pytest.mark.parametrize("arguments", ["", "null", "[1, 2]", "not json at all"])
@@ -416,7 +416,7 @@ def test_malformed_tool_arguments_come_back_as_an_error_result(wiki, arguments):
         msg(content="recovered"),
     ])
     ops = make_ops(wiki, client)
-    assert ops._loop("p", "u", ["read_file"]) == "recovered"
+    assert ops._loop("query", "u", ["read_file"]) == "recovered"
     tool_results = [m["content"] for m in client.calls[-1]["messages"]
                     if m["role"] == "tool"]
     assert tool_results and tool_results[0].startswith("error:")
@@ -430,7 +430,7 @@ def test_a_raising_dispatch_becomes_an_error_result_not_a_crash(wiki):
     def boom(name, args):
         raise RuntimeError("provider exploded")
     ops = make_ops(wiki, client)
-    assert ops._loop("p", "u", ["read_file"], dispatch=boom) == "recovered"
+    assert ops._loop("query", "u", ["read_file"], dispatch=boom) == "recovered"
     tool_results = [m["content"] for m in client.calls[-1]["messages"]
                     if m["role"] == "tool"]
     assert "provider exploded" in tool_results[0]
@@ -446,7 +446,7 @@ def test_model_cannot_call_a_primitives_method_that_is_not_a_tool(wiki):
     ])
     ops = make_ops(wiki, client)
     ops.prims._writes = ["concepts/alpha.md"]
-    ops._loop("p", "u", ["read_file"])
+    ops._loop("query", "u", ["read_file"])
     assert ops.prims._writes == ["concepts/alpha.md"]
 
 

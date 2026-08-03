@@ -31,6 +31,11 @@ class Settings:
     xwiki: dict
     # Optional: only Verify uses it (ADR 0018), so a wiki-only setup needs no CODE_DIR.
     code_dir: Path | None = None
+    # Optional Domain Pack (ADR 0025): a directory of prompt overrides. Carried
+    # here so a caller can see and report which pack is active; the prompts
+    # themselves are resolved from $DOMAIN_DIR per call in agent.load_prompt,
+    # which is what makes an edit land on the next turn rather than the next run.
+    domain_dir: Path | None = None
 
     @property
     def model(self) -> str:
@@ -58,6 +63,7 @@ def load_settings() -> Settings:
         # Optional: only the Verify Operation needs it, and it stays local disk
         # even when the wiki lives on xWiki (ADR 0018).
         code_dir=Path(os.environ["CODE_DIR"]) if os.getenv("CODE_DIR") else None,
+        domain_dir=Path(os.environ["DOMAIN_DIR"]) if os.getenv("DOMAIN_DIR") else None,
         llm_backend=os.getenv("LLM_BACKEND", "openrouter"),
         model_name=os.environ["MODEL_NAME"],
         openrouter_api_key=os.getenv("OPENROUTER_API_KEY", ""),

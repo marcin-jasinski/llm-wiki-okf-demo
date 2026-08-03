@@ -7,7 +7,7 @@ import pytest
 
 from conftest import FakeClient, msg, tool_call
 from wikiagent import okf
-from wikiagent.agent import QUERY_PROMPT, Operations
+from wikiagent.agent import Operations, load_prompt
 from wikiagent.primitives import Primitives, SandboxError
 from wikiagent.router import Router
 from wikiagent.store import LocalStore
@@ -217,8 +217,9 @@ def test_apply_pending_supersessions_with_nothing_pending_is_an_error(prims):
 def test_query_prompt_surfaces_supersession_to_the_model():
     """ticket 10's own check: Query must be told to follow superseded_by, not
     just left to notice it unprompted while reading a page's raw frontmatter."""
-    assert "superseded_by" in QUERY_PROMPT
-    assert "supersedes" in QUERY_PROMPT
+    query_prompt = load_prompt("query")
+    assert "superseded_by" in query_prompt
+    assert "supersedes" in query_prompt
 
 
 def test_record_supersession_tool_not_offered_to_query_or_lint(prims):
