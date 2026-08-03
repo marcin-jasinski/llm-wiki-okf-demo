@@ -1,7 +1,7 @@
 # Task: Ingest can request verification
 
 Labels: wayfinder:task, ready-for-agent
-Status: open
+Status: closed
 Blocked-by: issues/02 (needs `EVIDENCE_DIR` to gate on)
 Map: ../MAP.md
 

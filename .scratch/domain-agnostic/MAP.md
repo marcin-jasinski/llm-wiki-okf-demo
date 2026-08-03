@@ -63,6 +63,12 @@ passing unchanged.
   The findings schema kept every identifier; only `verify.md`'s wording and the rendered labels
   widened. `_evidence_excerpt` grew one branch: a binary evidence document (`.docx`) now
   degrades to "cited file is not plain text" instead of the lie "line not found".
+- **03** — `request_verification(page, reason)` queues; the drain runs **last** in Ingest's
+  deterministic tail (after `refresh_stored_links`), so each page is read in the state a human
+  will see it and nothing after the paid step can change it. `pending_records` is long-lived,
+  declining clears it, and a request for a page that was never written is skipped without
+  spending an Operation. The built-in `ingest.md` was left unchanged on purpose: ticket 05
+  measures whether the tool fires on the shipped design, not on a prompt written to help it.
 
 ## Not yet specified
 

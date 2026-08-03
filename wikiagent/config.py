@@ -32,6 +32,10 @@ class Settings:
     # Optional: only Verify uses it (ADR 0018), so a wiki-only setup needs no
     # EVIDENCE_DIR.
     evidence_dir: Path | None = None
+    # Whether Ingest may request verification of a page it just wrote (ADR
+    # 0027). On by default; the tool is offered only when this is on AND an
+    # evidence tree is configured, which are two different states.
+    auto_verify: bool = True
     # Optional Domain Pack (ADR 0025): a directory of prompt overrides. Carried
     # here so a caller can see and report which pack is active; the prompts
     # themselves are resolved from $DOMAIN_DIR per call in agent.load_prompt,
@@ -69,6 +73,8 @@ def load_settings() -> Settings:
         # even when the wiki lives on xWiki (ADR 0018).
         evidence_dir=Path(evidence_dir) if evidence_dir else None,
         domain_dir=Path(os.environ["DOMAIN_DIR"]) if os.getenv("DOMAIN_DIR") else None,
+        auto_verify=os.getenv("AUTO_VERIFY", "on").strip().lower()
+        not in ("off", "0", "false", "no"),
         llm_backend=os.getenv("LLM_BACKEND", "openrouter"),
         model_name=os.environ["MODEL_NAME"],
         openrouter_api_key=os.getenv("OPENROUTER_API_KEY", ""),
@@ -101,5 +107,5 @@ def build():
     client = make_client(s)
     store = make_store(s.wiki_backend, wiki_dir=s.wiki_dir, xwiki=s.xwiki)
     prims = Primitives(store, s.raw_sources_dir, s.evidence_dir)
-    ops = Operations(prims, client, model=s.model)
+    ops = Operations(prims, client, model=s.model, auto_verify=s.auto_verify)
     return s, client, prims, ops

@@ -11,7 +11,7 @@ import threading
 from wikiagent import okf
 from wikiagent.agent import (tool_spec, STR, load_prompt, run_tool_loop,
                              ensure_index_entries, is_answer, refresh_index_badges,
-                             refresh_stored_links)
+                             refresh_stored_links, summarize)
 from wikiagent.okf import wrap_frontmatter
 from wikiagent.primitives import SandboxError
 
@@ -27,17 +27,6 @@ ROUTER_TOOLS = [
     tool_spec("verify_wiki", "Check every wiki page's claims against the evidence "
               "tree (read-only).", {}, []),
 ]
-
-
-def summarize(record: dict) -> str:
-    """One human-readable line per verification, for the REPL."""
-    if record.get("error"):
-        return f"{record.get('page', '?')}: verification failed — {record['error']}"
-    findings = record.get("findings", [])
-    counts = {o: sum(1 for f in findings if f.get("outcome") == o) for o in okf.OUTCOMES}
-    tally = ", ".join(f"{n} {o}" for o, n in counts.items() if n)
-    return (f"{record['page']}: {okf.page_status(findings)} "
-            f"({tally or 'no findings'}) against {record['commit']}")
 
 
 # Turns of running conversation kept after the system prompt (see _trim_history).
@@ -59,10 +48,13 @@ class Router:
         self.last_answer = None
         self.last_question = None
         self.awaiting_save = False  # a fresh query_wiki answer is offerable to file (ADR 0014)
-        # verifications awaiting the apply y/n (ADR 0018)
+        # verifications awaiting the apply y/n (ADR 0018). Long-lived for the
+        # same reason pending_supersessions is (ADR 0027): since Ingest can now
+        # queue verifications of its own, a background ingest fills this from
+        # the watcher thread, outside handle() entirely — so it clears when
+        # applied or explicitly declined, never at the top of a turn.
         self.pending_records: list[dict] = []
         # supersessions Ingest proposed, awaiting the apply y/n (ADR 0022).
-        # Unlike pending_records, NOT reset at the top of every handle() turn:
         # ingest_source can also run from the watcher thread, outside handle()
         # entirely, and a start-of-turn reset would silently drop a background
         # ingest's proposal before the human ever saw a prompt for it. It only
@@ -111,7 +103,6 @@ class Router:
         # not land until the REPL was restarted.
         self.messages[0]["content"] = load_prompt("router")
         self.awaiting_save = False
-        self.pending_records = []
         self._trim_history()
         while self.watcher_notes:
             self.messages.append({"role": "system", "content": self.watcher_notes.pop(0)})
@@ -126,6 +117,10 @@ class Router:
             # Hand off this run's proposals to the Router (ADR 0022), the same
             # queued-for-confirmation shape verify_page/verify_wiki already use.
             self.pending_supersessions += self.ops.pending_supersessions
+            # Findings from the verifications this ingest asked for (ADR 0027)
+            # merge into exactly the same queue a human-issued verify_page fills;
+            # there is one apply gate, not two.
+            self.pending_records += self.ops.verification_records
             return report
 
     def file_last_answer(self) -> str:

@@ -166,6 +166,18 @@ TOOL_SPECS = {
         {"old_page": STR, "section": STR, "new_page": STR},
         ["old_page", "section", "new_page"],
     ),
+    "request_verification": tool_spec(
+        "request_verification",
+        "Ask for a page you have just written to be checked against evidence/ "
+        "once this ingest finishes. Queued, not run now, and never run by you. "
+        "Each request costs a full separate verification run, so ask only for a "
+        "page whose claims the evidence can actually settle — a page of figures, "
+        "rules or interfaces taken from a secondary account. `page` is a "
+        "bundle-relative path (e.g. 'policies/leave.md'); `reason` is one line "
+        "on why this page is worth checking.",
+        {"page": STR, "reason": STR},
+        ["page", "reason"],
+    ),
 }
 
 
@@ -609,6 +621,21 @@ def _enforce_citations(f: dict) -> dict:
     return f
 
 
+def summarize(record: dict) -> str:
+    """One human-readable line per verification, for the REPL and for log.md.
+
+    Lives here rather than in the Router because Ingest's own drain (ADR 0027)
+    needs it too, and the Router already imports this module.
+    """
+    if record.get("error"):
+        return f"{record.get('page', '?')}: verification failed — {record['error']}"
+    findings = record.get("findings", [])
+    counts = {o: sum(1 for f in findings if f.get("outcome") == o) for o in okf.OUTCOMES}
+    tally = ", ".join(f"{n} {o}" for o, n in counts.items() if n)
+    return (f"{record['page']}: {okf.page_status(findings)} "
+            f"({tally or 'no findings'}) against {record['commit']}")
+
+
 def parse_record(raw: str) -> dict:
     """Parse Verify's JSON reply, tolerating a model that wraps it in prose or
     a ```json fence. Returns {"error": ...} rather than raising: a malformed
@@ -630,16 +657,26 @@ def parse_record(raw: str) -> dict:
 class Operations:
     """The agent's four high-level capabilities, uniform across entry points."""
 
-    def __init__(self, prims, client, model: str):
+    def __init__(self, prims, client, model: str, auto_verify: bool = True):
         self.prims = prims
         self.client = client
         self.model = model
+        # AUTO_VERIFY (ADR 0027). Together with a configured evidence tree it
+        # decides whether Ingest is even offered request_verification — the two
+        # are different states: no EVIDENCE_DIR means there is nothing to verify
+        # against, auto_verify=False means there is and you want cheap ingests.
+        self.auto_verify = auto_verify
         # Supersession calls Ingest proposes this run, queued for human
         # confirmation, never applied by the model itself (ADR 0022). Reset at
         # the start of every ingest() call — Router merges it into its own
         # pending_supersessions right after, the same handoff Verify's findings
         # already make into pending_records.
         self.pending_supersessions: list[dict] = []
+        # The same two-step shape for Ingest's verification requests (ADR 0027):
+        # the model's queued {page, reason} asks, then the records the drain
+        # produced from them for the Router to merge. Both reset per ingest().
+        self.pending_verifications: list[dict] = []
+        self.verification_records: list[dict] = []
 
     def _system_prompt(self, operation_prompt: str) -> str:
         parts = [
@@ -675,10 +712,23 @@ class Operations:
             return f"error: {type(e).__name__}: {e}"
 
     def _ingest_dispatch(self, name: str, args: dict) -> str:
-        """Ingest's write is normal write_file, plus one structured tool that
-        is never a Primitives method: record_supersession queues the edit to
-        an existing page instead of performing it (ADR 0022) — the model
-        decides WHAT is superseded, never how the old page's text changes."""
+        """Ingest's write is normal write_file, plus two structured tools that
+        are never Primitives methods: record_supersession queues the edit to
+        an existing page instead of performing it (ADR 0022), and
+        request_verification queues a page to be checked after the loop rather
+        than checking it inside one (ADR 0027). Both are the same split — the
+        model decides WHAT, deterministic code decides everything else."""
+        if name == "request_verification":
+            # Never honour a tool this Operation was not offered: a model that
+            # hallucinates the call when AUTO_VERIFY is off or no evidence tree
+            # exists would otherwise buy a Verify run nobody asked to pay for.
+            if not self._may_request_verification():
+                return ("error: request_verification is not available — no evidence "
+                        "tree is configured, or automatic verification is off")
+            self.pending_verifications.append(dict(args))
+            return (f"queued: {args.get('page')} will be verified against evidence/ "
+                    "when this ingest finishes — not yet run, and its findings need "
+                    "human confirmation before they touch the page")
         if name == "record_supersession":
             self.pending_supersessions.append(dict(args))
             return (f"queued: {args.get('old_page')} section {args.get('section')!r} "
@@ -703,6 +753,12 @@ class Operations:
             required_tool=required_tool,
         )
 
+    def _may_request_verification(self) -> bool:
+        """Whether Ingest gets the request_verification tool at all (ADR 0027) —
+        it needs both an evidence tree to check against and permission to spend
+        an Operation per page doing it."""
+        return self.auto_verify and self.prims.evidence_dir is not None
+
     def ingest(self, source: str) -> str:
         """Integrate a sources/ file or a URL into the wiki."""
         # Fresh accumulator for this Operation's own append_log entries (ticket 14):
@@ -710,11 +766,16 @@ class Operations:
         # to this ingest's "wrote: ..." line.
         self.prims.reset_writes()
         self.pending_supersessions = []
+        self.pending_verifications = []
+        self.verification_records = []
+        tools = ["read_file", "write_file", "list_dir", "grep", "fetch_url", "append_log",
+                 "record_supersession"]
+        if self._may_request_verification():
+            tools.append("request_verification")
         report = self._loop(
             "ingest",
             f"Ingest this source: {source}",
-            ["read_file", "write_file", "list_dir", "grep", "fetch_url", "append_log",
-             "record_supersession"],
+            tools,
             dispatch=self._ingest_dispatch,
             required_tool="write_file",
         )
@@ -724,7 +785,51 @@ class Operations:
         if added:
             report += "\n\n[index] added missing catalog entries: " + ", ".join(added)
         # Pages written mid-run are link targets now; say so if any link isn't.
-        return report + _dangling_note(refresh_stored_links(self.prims.store))
+        report += _dangling_note(refresh_stored_links(self.prims.store))
+        return report + self._drain_verification_requests()
+
+    def _drain_verification_requests(self) -> str:
+        """Run the verifications Ingest asked for, once the ingest is settled
+        (ADR 0027), and return their lines for the operator's report.
+
+        Deliberately LAST in the tail, after ensure_index_entries and
+        refresh_stored_links: this is the only step here that costs an LLM
+        Operation per page, and it should read each page in the state a human
+        will actually see it — catalogued, with its cross-links pointing where
+        they finally point — rather than a state the next deterministic step is
+        about to change. Verify is read-only, so nothing after it needs re-running.
+
+        The records are left on `self.verification_records` for the Router to
+        merge into its human-gated apply queue; nothing here writes a finding
+        onto a page. Auto-applying while unattended is exactly the authority
+        this project has declined at every prior turn.
+        """
+        lines = []
+        known = set(self.prims.store.walk())
+        for request in self.pending_verifications:
+            rel = str(request.get("page", "")).replace("\\", "/").strip("/") \
+                .removeprefix("wiki/")
+            if not rel or any(r["page"] == rel for r in self.verification_records):
+                continue  # a page asked for twice is still one Verify Operation
+            if rel not in known:
+                # A page the model narrated but never wrote (ADR 0024) must not
+                # buy a paid Operation to discover it isn't there.
+                lines.append(f"{rel}: skipped — no such page in the wiki")
+                continue
+            reason = str(request.get("reason", "")).strip() or "no reason given"
+            record = self.verify(rel)
+            self.verification_records.append(record)
+            line = summarize(record)
+            lines.append(line)
+            if record.get("summary"):
+                lines.append(record["summary"])
+            # `reason` is read by no code path (ADR 0027) — it is here so an
+            # operator can see why the model thought this page was worth the run.
+            self.prims.append_log(f"Verification (requested by ingest — {reason}): {line}")
+        if not lines:
+            return ""
+        return ("\n\n[verify] requested by this ingest, pending your confirmation:\n"
+                + "\n".join(lines))
 
     def query(self, question: str, open_browser: bool = True) -> str:
         """Answer a question from the wiki. Read-only (ADR 0006)."""

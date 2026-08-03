@@ -93,9 +93,19 @@ def maybe_prompt_apply(router: Router) -> None:
     # finding-less verification is skipped by apply_pending_records anyway, so
     # prompting for it just asks the human to authorize a no-op.
     if not any(r.get("findings") and not r.get("error") for r in router.pending_records):
+        # Nothing here can ever be applied — a failed parse, or a page with no
+        # findings. Drop it rather than carrying it: the queue is long-lived now
+        # (ADR 0027), and handle() no longer clears it at the top of each turn.
+        router.pending_records = []
         return
     if _ask(APPLY_PROMPT):
         print(router.apply_pending_records())
+    else:
+        # "n" is an answer, not a deferral — same rule as a declined supersession.
+        # The queue outlives the turn now that an ingest can fill it from the
+        # watcher thread (ADR 0027), so without this a declined apply re-asks
+        # after every later command forever.
+        router.pending_records = []
 
 
 def maybe_prompt_supersede(router: Router) -> None:
