@@ -86,6 +86,8 @@ DOMAIN_DIR=domains/policy
 
 Overrides are per file and optional — a pack that only needs Verify to know what "in force" means for a statute is one `verify.md`, and everything else falls back to the built-in. Files are read per Operation, so editing one takes effect on the next turn without restarting the REPL. A file the pack names wrong falls back rather than raising, so a typo costs that prompt and not the session. See [`docs/adr/0025`](docs/adr/0025-domain-pack.md).
 
+[`domains/policy/`](domains/policy/) is a worked second domain: a company staff handbook, where the Evidence Tree holds the signed policy documents and the wiki holds the derived "how we actually work here" pages. Its `README.md` gives the four-line `.env` that swaps to it, and the corpus lives in [`demo/policy/`](demo/policy/).
+
 Two things deliberately stay put. Tool descriptions and the tool loop's nudge text are **not** overridable: every one of them encodes a guard against an observed model failure, and a pack author retuning them would silently drop protections they have no way to know about. And `AGENTS.md` stays in the wiki, not the pack — page kinds and title rules belong to whoever owns the wiki, the *method* belongs to whoever runs the agent.
 
 Sources can be markdown, plain text, or **`.docx`** — a Word file is converted to markdown (headings, lists, tables, bold) on read, so the agent ingests real legacy design documents rather than markdown stand-ins. See [`docs/adr/0020`](docs/adr/0020-docx-sources.md).

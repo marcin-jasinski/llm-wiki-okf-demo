@@ -1,7 +1,7 @@
 # Task: author the `domains/policy/` pack and its corpus
 
 Labels: wayfinder:task, ready-for-agent
-Status: open
+Status: closed
 Blocked-by: issues/01, issues/02
 Map: ../MAP.md
 

@@ -69,6 +69,12 @@ passing unchanged.
   declining clears it, and a request for a page that was never written is skipped without
   spending an Operation. The built-in `ingest.md` was left unchanged on purpose: ticket 05
   measures whether the tool fires on the shipped design, not on a prompt written to help it.
+- **04** — `domains/policy/` overrides **two** files, `evidence.md` and `verify.md`, and
+  **neither because a built-in still assumed software** — ticket 02's rewrite already
+  generalized `verify.md`. The override buys domain knowledge no built-in could hold: a
+  Procedures Register that says which published policies a live procedure actually enacts,
+  which is what makes an `unreachable` finding provable by reading rather than by grepping.
+  Authoring that outcome naturally took no strain, which is a point in ADR 0026's favour.
 
 ## Not yet specified
 

@@ -81,6 +81,19 @@ def test_evidence_slot_reaches_all_three_tool_descriptions(pack):
     assert "{evidence}" not in _description(specs, "write_file")
 
 
+def test_the_shipped_policy_pack_actually_resolves(monkeypatch):
+    """A pack file with a misspelt name falls back silently — which is the right
+    behaviour and a bad way to find out. This pins the shipped pack: the two
+    files it means to override are the two that win."""
+    monkeypatch.setenv("DOMAIN_DIR", str(PROMPT_DIR.parents[1] / "domains" / "policy"))
+    assert "Procedures Register" in load_prompt("evidence")
+    assert "HR-R-000" in load_prompt("verify")
+    # and the rest still comes from the built-ins, which is the point of the pack
+    for name in ("conventions", "ingest", "query", "lint", "router"):
+        assert load_prompt(name) == (PROMPT_DIR / f"{name}.md").read_text(
+            encoding="utf-8").strip()
+
+
 def test_tool_specs_stay_a_constant_whitelist(pack):
     """`_dispatch` gates on `name not in TOOL_SPECS` — a security boundary that
     must not start depending on a file read."""
