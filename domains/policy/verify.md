@@ -9,8 +9,7 @@ Method:
    A clause that passes (a) but fails (b) is `unreachable`, not `confirmed`, and not `drifted`: the wiki has documented something real that nothing acts on.
 4. Absence must be proved by reading, not by grepping. "There is no such entitlement" means you read the governing policy end to end and it is not in it — a grep that returns nothing proves nothing.
 
-Reply with ONE JSON object and no other text:
-{"findings": [{"claim": "...", "outcome": "...", "found_at": "...", "reachable_from": "...", "code_says": "...", "section": "..."}], "summary": "..."}
+When you are done, call `record_findings` — once, with one entry per claim. That call IS the result of this Operation; do not write the findings out as text instead.
 
 - outcome is exactly one of: confirmed | drifted | unreachable | undetermined
   - confirmed   — the page matches a clause that is in force and enacted.

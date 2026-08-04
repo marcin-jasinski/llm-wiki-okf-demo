@@ -69,6 +69,50 @@ STR = {"type": "string"}
 PROMPT_DIR = Path(__file__).parent / "prompts"
 
 
+def temperature() -> float:
+    """Sampling temperature for every LLM call — 0 unless LLM_TEMPERATURE says
+    otherwise.
+
+    Every call this agent makes is a tool call or a structured record; there is
+    no turn where invention is the point, and the 0.7-0.8 that local presets
+    ship with is what turns a small model's tool arguments into near-misses
+    (a path that almost exists, a heading that is almost the page's).
+
+    A knob rather than a constant because it is a calibration knob: a model that
+    locks onto the same failing call sometimes needs a nudge off zero to break
+    out. Read per call, not at import — `load_dotenv()` runs in load_settings,
+    which happens after this module is imported.
+    """
+    try:
+        return float(os.getenv("LLM_TEMPERATURE") or 0)
+    except ValueError:
+        return 0.0
+
+
+_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
+
+
+def strip_reasoning(text: str | None) -> str | None:
+    """An assistant message's actual content, with any inline reasoning block
+    removed.
+
+    Reasoning models (Qwen 3.x and friends, served locally) put their thinking
+    in `<think>...</think>` and it lands in `content` verbatim whenever the
+    server's chat template doesn't split it into `reasoning_content`. Two things
+    downstream take `content` at face value and hand it to a human: the Query
+    answer that gets rendered to HTML, and the Router's relay of it.
+
+    An UNTERMINATED block (the model hit its token ceiling mid-thought) leaves
+    nothing but reasoning, so everything from the opener on goes too. That
+    yields "", which the tool loop already treats as an unfinished turn and
+    nudges — the right outcome, and better than answering with a half-thought.
+    """
+    if not text:
+        return text
+    text = _THINK_RE.sub("", text)
+    return text.split("<think>")[0].strip()
+
+
 def load_prompt(name: str) -> str:
     """The text of one system prompt, from the Domain Pack if it supplies it
     (ADR 0025).
@@ -177,6 +221,31 @@ TOOL_SPECS = {
         "on why this page is worth checking.",
         {"page": STR, "reason": STR},
         ["page", "reason"],
+    ),
+    "record_findings": tool_spec(
+        "record_findings",
+        "Report the result of verifying one page. Call this exactly ONCE, as the "
+        "last thing you do — it ends the verification. One entry per checkable "
+        "claim the page makes.",
+        {
+            "findings": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "claim": STR,
+                        "outcome": {"type": "string", "enum": list(okf.OUTCOMES)},
+                        "found_at": STR,
+                        "reachable_from": STR,
+                        "code_says": STR,
+                        "section": STR,
+                    },
+                    "required": ["claim", "outcome", "found_at", "reachable_from"],
+                },
+            },
+            "summary": STR,
+        },
+        ["findings", "summary"],
     ),
 }
 
@@ -288,7 +357,8 @@ def run_tool_loop(client, model: str, messages: list, tools: list, dispatch,
     stopped = "stopped: iteration limit reached without a final answer"
     for _ in range(MAX_ITERATIONS):
         response = client.chat.completions.create(
-            model=model, messages=messages, tools=tools
+            model=model, messages=messages, tools=tools,
+            temperature=temperature(),
         )
         if not response.choices or response.choices[0] is None:
             error_msg = (
@@ -297,10 +367,13 @@ def run_tool_loop(client, model: str, messages: list, tools: list, dispatch,
             messages.append({"role": "assistant", "content": error_msg})
             return error_msg
         m = response.choices[0].message
+        # Once, here, so no branch below can accidentally keep the raw form: a
+        # local reasoning model's <think> block is not content (strip_reasoning).
+        content = strip_reasoning(m.content)
         if not m.tool_calls:
-            messages.append({"role": "assistant", "content": m.content})
-            if required_tool_called and (m.content or "").strip():
-                return m.content
+            messages.append({"role": "assistant", "content": content})
+            if required_tool_called and (content or "").strip():
+                return content
             nudges += 1
             if nudges > MAX_NUDGES:
                 stopped = ("stopped: the model produced no answer after "
@@ -323,7 +396,7 @@ def run_tool_loop(client, model: str, messages: list, tools: list, dispatch,
         messages.append(
             {
                 "role": "assistant",
-                "content": m.content,
+                "content": content,
                 "tool_calls": [
                     {
                         "id": c.id,
@@ -611,14 +684,41 @@ _CITED_OUTCOMES = {"confirmed", "drifted", "unreachable"}
 
 def _enforce_citations(f: dict) -> dict:
     """Downgrade a finding to `undetermined` if it claims an outcome that
-    requires citations but is missing found_at or reachable_from. A wrong
-    `confirmed` is worse than an honest `undetermined` — the prompt asks the
-    model for both fields, but only the schema can make them mandatory."""
-    if f.get("outcome") in _CITED_OUTCOMES and not (
-        str(f.get("found_at", "")).strip() and str(f.get("reachable_from", "")).strip()
+    requires citations but does not actually have them. A wrong `confirmed` is
+    worse than an honest `undetermined` — the prompt asks the model for both
+    fields, but only the schema can make them mandatory.
+
+    Two ways a citation fails. The field can be EMPTY, and it can be filled in
+    with the prompt's own "not found in evidence/" — which is the model saying,
+    in the citation slot, that there is nothing to cite. Observed live on a 9B:
+    `drifted` and `unreachable` findings whose found_at was "not found in
+    evidence/". Both are contradictions in terms — drifted means the evidence
+    says something ELSE and unreachable means the thing is present but not in
+    force, and neither survives the thing being absent. The prompt already says
+    absence must be proved by reading rather than by a grep that missed; this is
+    that rule made mechanical, because a page marked drift_detected on a claim
+    nobody could find sends a human to fix something that may be perfectly fine.
+    """
+    found_at = str(f.get("found_at", "")).strip()
+    reachable_from = str(f.get("reachable_from", "")).strip()
+    if f.get("outcome") in _CITED_OUTCOMES and (
+        not found_at or not reachable_from or "not found" in found_at.lower()
     ):
         return {**f, "outcome": "undetermined"}
     return f
+
+
+def clean_findings(findings) -> list[dict] | None:
+    """A verification's findings list, normalized, or None if it isn't a list.
+
+    Both routes into a record go through here — the `record_findings` tool call
+    and the prose-JSON fallback — so a finding can never be cited-enforced on one
+    path and not the other. `findings` is model output either way, including the
+    tool path: a schema in a tool spec is a request, not a guarantee.
+    """
+    if not isinstance(findings, list):
+        return None
+    return [_enforce_citations(f) for f in findings if isinstance(f, dict)]
 
 
 def summarize(record: dict) -> str:
@@ -634,24 +734,6 @@ def summarize(record: dict) -> str:
     tally = ", ".join(f"{n} {o}" for o, n in counts.items() if n)
     return (f"{record['page']}: {okf.page_status(findings)} "
             f"({tally or 'no findings'}) against {record['commit']}")
-
-
-def parse_record(raw: str) -> dict:
-    """Parse Verify's JSON reply, tolerating a model that wraps it in prose or
-    a ```json fence. Returns {"error": ...} rather than raising: a malformed
-    reply is a failed verification, not a crashed REPL."""
-    start = raw.find("{")
-    if start == -1:
-        return {"error": "Verify did not return a JSON record", "raw": raw}
-    try:
-        record = parse_loose_json(raw[start:])
-    except json.JSONDecodeError:
-        return {"error": "Verify's JSON record could not be parsed", "raw": raw}
-    findings = record.get("findings")
-    if not isinstance(findings, list):
-        return {"error": "Verify's record has no findings list", "raw": raw}
-    record["findings"] = [_enforce_citations(f) for f in findings if isinstance(f, dict)]
-    return record
 
 
 class Operations:
@@ -677,6 +759,9 @@ class Operations:
         # produced from them for the Router to merge. Both reset per ingest().
         self.pending_verifications: list[dict] = []
         self.verification_records: list[dict] = []
+        # The findings of the verify() call currently running, delivered by its
+        # record_findings tool call. Reset at the top of every verify().
+        self._verify_record: dict | None = None
 
     def _system_prompt(self, operation_prompt: str) -> str:
         parts = [
@@ -768,8 +853,14 @@ class Operations:
         self.pending_supersessions = []
         self.pending_verifications = []
         self.verification_records = []
-        tools = ["read_file", "write_file", "list_dir", "grep", "fetch_url", "append_log",
+        tools = ["read_file", "write_file", "list_dir", "grep", "append_log",
                  "record_supersession"]
+        # fetch_url only when the source actually is a URL. Every tool offered
+        # is a tool a weak model can pick wrongly, and this is the one it picks
+        # wrongly most: handed a sources/ path with fetch_url on the menu, it
+        # tries to fetch it, gets an error, and burns iterations recovering.
+        if "://" in source:
+            tools.append("fetch_url")
         if self._may_request_verification():
             tools.append("request_verification")
         report = self._loop(
@@ -850,15 +941,47 @@ class Operations:
             webbrowser.open(render_answer_html(answer, self.prims.store).as_uri())
         return answer
 
+    def _verify_dispatch(self, name: str, args: dict) -> str:
+        """Verify's one non-Primitives tool: `record_findings` is how the
+        verification ENDS, not something it does to the wiki. Read-only still —
+        it stashes the record for the human-gated apply step, exactly like
+        record_supersession queues rather than performs (ADR 0018, ADR 0022)."""
+        if name != "record_findings":
+            return self._dispatch(name, args)
+        findings = clean_findings(args.get("findings"))
+        if findings is None:
+            return ("error: `findings` must be a JSON array of finding objects — "
+                    "resend this call")
+        self._verify_record = {"findings": findings,
+                               "summary": str(args.get("summary") or "")}
+        return (f"recorded {len(findings)} finding(s) — the verification is done. "
+                "Reply with the one-line summary as plain text and stop.")
+
     def verify(self, page: str) -> dict:
         """Check one page's claims against the Evidence Tree (ADR 0018/0026).
         Read-only: the returned record is applied by a separate deterministic
-        step, never by the model. One page per call so the budget is per-page."""
+        step, never by the model. One page per call so the budget is per-page.
+
+        The record comes back as a `record_findings` tool call rather than as a
+        JSON object in the final message. Same schema, but a tool call is the
+        one output an OpenAI-compatible server will constrain to a shape, and
+        "reply with ONE JSON object and no other text" — after a 60-iteration
+        exploration — is exactly the instruction a small local model drops.
+        `required_tool` is what makes it non-optional: a model that narrates its
+        findings gets the same nudge Ingest gives one that narrates a write.
+        """
         rel = okf.page_rel(page)
         commit = git_head(self.prims.evidence_dir)
+        self._verify_record = None
         raw = self._loop("verify", f"Verify this page: wiki/{rel}",
-                         ["read_file", "list_dir", "grep"])
-        record = parse_record(raw)
+                         ["read_file", "list_dir", "grep", "record_findings"],
+                         dispatch=self._verify_dispatch,
+                         required_tool="record_findings")
+        # The tool call IS the record. A "stopped:" raw after it landed is fine —
+        # the findings are in, and the closing sentence the model still owed us
+        # is nothing to fail a verification over.
+        record = self._verify_record or {
+            "error": "the model never called record_findings", "raw": raw}
         record["page"], record["commit"] = rel, commit
         return record
 

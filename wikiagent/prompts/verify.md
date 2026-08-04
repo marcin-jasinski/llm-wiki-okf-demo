@@ -6,8 +6,7 @@ Method:
 3. For EVERY claim, establish REACHABILITY before you believe it. Finding the documented thing in the evidence is NOT proof that it is IN FORCE — something can be present and not apply. Find what puts it in force and cite that. In a source tree, that is a live call site: a deprecated or dead class still contains the endpoint it used to call, so grep the declaring symbol, and if its only hits are inside its own declaring file, nothing calls it. In a body of policy or standards, it is the current, signed document that enacts it, or the procedure that triggers it: a repealed clause is still printed in the statute book, and a published policy nothing invokes governs nothing.
 4. Absence must be proved by reading, not by grepping. "There is no such rule" means you read the governing document end to end and it is not in it — a grep that returns nothing proves nothing.
 
-Reply with ONE JSON object and no other text:
-{"findings": [{"claim": "...", "outcome": "...", "found_at": "...", "reachable_from": "...", "code_says": "...", "section": "..."}], "summary": "..."}
+When you are done, call `record_findings` — once, with one entry per claim. That call IS the result of this Operation; do not write the findings out as text instead.
 
 - outcome is exactly one of: confirmed | drifted | unreachable | undetermined
   - confirmed   — the doc matches evidence that is present and in force.

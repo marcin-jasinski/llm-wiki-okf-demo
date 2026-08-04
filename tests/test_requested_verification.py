@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import FakeClient, msg, tool_call
+from conftest import FakeClient, msg, tool_call, verify_reply
 from wikiagent.agent import Operations
 from wikiagent.primitives import Primitives
 from wikiagent.repl import maybe_prompt_apply, report_ingest
@@ -52,13 +52,15 @@ def _ingest_client(extra_responses=()):
     ])
 
 
-VERIFY_REPLY = msg(content=json.dumps({"findings": FINDINGS, "summary": "leave drifted"}))
+# The two responses one Verify Operation takes — the record_findings call and
+# its closing sentence. Splatted into a script, never nested as one element.
+VERIFY_REPLY = verify_reply(FINDINGS, summary="leave drifted")
 
 
 # --- the tool: offered conditionally, queues without running ---------------
 
 def test_tool_is_offered_when_auto_verify_is_on_and_evidence_configured(prims):
-    client = _ingest_client([VERIFY_REPLY])
+    client = _ingest_client(VERIFY_REPLY)
     Operations(prims, client, model="m").ingest("sources/onboarding.md")
     offered = {t["function"]["name"] for t in client.calls[0]["tools"]}
     assert "request_verification" in offered
@@ -100,13 +102,13 @@ def test_tool_only_queues_and_says_so(prims):
 # --- the drain -------------------------------------------------------------
 
 def test_drain_runs_one_verify_per_request_after_the_loop(prims):
-    client = _ingest_client([VERIFY_REPLY])
+    client = _ingest_client(VERIFY_REPLY)
     ops = Operations(prims, client, model="m")
     report = ops.ingest("sources/onboarding.md")
     assert [r["page"] for r in ops.verification_records] == ["policies/leave.md"]
     assert ops.verification_records[0]["findings"] == FINDINGS
-    # the ingest loop itself saw three turns; the fourth call is the Verify
-    assert len(client.calls) == 4
+    # the ingest loop itself saw three turns; the last two are the Verify
+    assert len(client.calls) == 5
     assert "leave drifted" in report
 
 
@@ -115,7 +117,7 @@ def test_drain_verifies_a_page_once_even_if_requested_twice(prims):
         msg(tool_calls=[_write_call()]),
         msg(tool_calls=[_request_call(id="call_2"), _request_call(id="call_3")]),
         msg(content="done"),
-        VERIFY_REPLY,
+        *VERIFY_REPLY,
     ])
     ops = Operations(prims, client, model="m")
     ops.ingest("sources/onboarding.md")
@@ -139,7 +141,7 @@ def test_drain_skips_a_page_that_was_never_written(prims):
 
 def test_drain_writes_nothing_onto_the_page(prims):
     """Verify stays read-only; the apply gate does not move (ADR 0018)."""
-    ops = Operations(prims, _ingest_client([VERIFY_REPLY]), model="m")
+    ops = Operations(prims, _ingest_client(VERIFY_REPLY), model="m")
     ops.ingest("sources/onboarding.md")
     assert prims.store.read("policies/leave.md") == PAGE
 
@@ -147,14 +149,17 @@ def test_drain_writes_nothing_onto_the_page(prims):
 def test_the_reason_reaches_the_log(prims):
     """`reason` is never read by code — it exists so an operator can see why the
     model thought a page was worth checking (ADR 0027)."""
-    ops = Operations(prims, _ingest_client([VERIFY_REPLY]), model="m")
+    ops = Operations(prims, _ingest_client(VERIFY_REPLY), model="m")
     report = ops.ingest("sources/onboarding.md")
     assert "the source cites a figure" in prims.store.read("log.md")
     assert "the source cites a figure" in report
 
 
 def test_a_failing_verify_does_not_lose_the_ingest(prims):
-    client = _ingest_client([msg(content="I could not do it, sorry.")])
+    # The verify never calls record_findings — it just keeps talking, through
+    # every nudge. That is a failed check, and the ingest that asked for it
+    # still stands.
+    client = _ingest_client([msg(content="I could not do it, sorry.")] * 8)
     ops = Operations(prims, client, model="m")
     report = ops.ingest("sources/onboarding.md")
     assert report.startswith("Wrote policies/leave.md.")
@@ -168,7 +173,7 @@ def _router(prims, client):
 
 
 def test_records_reach_the_router_queue_through_run_ingest(prims):
-    r = _router(prims, _ingest_client([VERIFY_REPLY]))
+    r = _router(prims, _ingest_client(VERIFY_REPLY))
     r.run_ingest("sources/onboarding.md")
     assert [rec["page"] for rec in r.pending_records] == ["policies/leave.md"]
 
@@ -177,7 +182,7 @@ def test_the_queue_survives_a_later_router_turn(prims):
     """handle() used to clear pending_records at the top of every turn, which is
     wrong the moment ingest() can fill it from the watcher thread — the findings
     would be discarded before anyone saw a prompt for them (ADR 0027)."""
-    client = _ingest_client([VERIFY_REPLY, msg(content="hello")])
+    client = _ingest_client([*VERIFY_REPLY, msg(content="hello")])
     r = _router(prims, client)
     r.run_ingest("sources/onboarding.md")          # watcher thread, outside handle()
     r.handle("what can you do?")                    # the human's next turn
@@ -207,7 +212,7 @@ def test_unapplyable_records_do_not_pile_up_in_the_long_lived_queue(monkeypatch)
 # --- the watcher path, which is the point ----------------------------------
 
 def test_watcher_report_shows_the_verification_and_leaves_it_pending(prims, capsys):
-    r = _router(prims, _ingest_client([VERIFY_REPLY]))
+    r = _router(prims, _ingest_client(VERIFY_REPLY))
     report_ingest(r, "onboarding.md")
     out = capsys.readouterr().out
     assert "policies/leave.md: drift_detected" in out

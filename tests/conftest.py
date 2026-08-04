@@ -28,6 +28,17 @@ def raw_tool_call(name, arguments, id="call_1"):
     )
 
 
+def verify_reply(findings, summary="checked"):
+    """The two responses one Verify Operation takes: the `record_findings` call
+    that carries the record, then the closing sentence that ends the loop."""
+    return [
+        msg(tool_calls=[tool_call("record_findings",
+                                  {"findings": findings, "summary": summary},
+                                  id="call_rec")]),
+        msg(content=summary),
+    ]
+
+
 class FakeClient:
     """Plays back scripted responses; records every create() kwargs."""
 

@@ -511,3 +511,57 @@ def test_no_rendered_answer_link_ever_points_at_a_markdown_file(tmp_path):
     html = render_answer_html(answer, store).read_text(encoding="utf-8")
     internal = [h for h in _hrefs(html) if "://" not in h or h.startswith("file://")]
     assert internal and not any(h.split("#")[0].endswith(".md") for h in internal)
+
+
+# --- small local models: reasoning blocks and sampling ---------------------
+
+def test_a_reasoning_block_never_reaches_the_answer(wiki):
+    """A local reasoning model's <think> lands in `content` whenever the server's
+    chat template doesn't split it off. It is not the answer, and it must not be
+    rendered to a human, relayed by the Router, or parsed as a record."""
+    (wiki / "wiki" / "index.md").write_text("* [A](/c/a.md)\n", encoding="utf-8")
+    client = FakeClient([
+        msg(tool_calls=[tool_call("read_file", {"path": "wiki/index.md"})]),
+        msg(content="<think>The user wants X. Let me draft: maybe Y?</think>\n"
+                    "The answer is Y."),
+    ])
+    answer = make_ops(wiki, client).query("what?", open_browser=False)
+    assert answer == "The answer is Y."
+
+
+def test_an_unterminated_reasoning_block_is_not_an_answer(wiki):
+    """Cut off mid-thought (token ceiling): there is no answer in that message,
+    so the loop must nudge rather than hand a half-thought to the user."""
+    (wiki / "wiki" / "index.md").write_text("* [A](/c/a.md)\n", encoding="utf-8")
+    client = FakeClient([
+        msg(tool_calls=[tool_call("read_file", {"path": "wiki/index.md"})]),
+        msg(content="<think>Let me start by considering"),
+        msg(content="The answer is Y."),
+    ])
+    assert make_ops(wiki, client).query("what?", open_browser=False) == "The answer is Y."
+
+
+def test_temperature_is_zero_unless_the_env_says_otherwise(wiki, monkeypatch):
+    monkeypatch.delenv("LLM_TEMPERATURE", raising=False)
+    client = FakeClient([msg(content="hi")])
+    make_ops(wiki, client).lint()
+    assert client.calls[0]["temperature"] == 0.0
+    monkeypatch.setenv("LLM_TEMPERATURE", "0.3")
+    client = FakeClient([msg(content="hi")])
+    make_ops(wiki, client).lint()
+    assert client.calls[0]["temperature"] == 0.3
+
+
+def test_ingest_only_offers_fetch_url_for_a_url(wiki):
+    """Every tool on the menu is a tool a weak model can pick wrongly."""
+    def offered(source):
+        client = FakeClient([
+            msg(tool_calls=[tool_call("write_file", {
+                "path": "wiki/c/a.md", "content": "---\ntype: Concept\n---\na\n"})]),
+            msg(content="done"),
+        ])
+        make_ops(wiki, client).ingest(source)
+        return {t["function"]["name"] for t in client.calls[0]["tools"]}
+
+    assert "fetch_url" not in offered("sources/a.txt")
+    assert "fetch_url" in offered("https://example.com/spec")

@@ -1,13 +1,11 @@
 """Verify Operation: the evidence sandbox root, the finding record, and the
 deterministic apply step (ADR 0018, ADR 0019, ADR 0026)."""
 
-import json
-
 import pytest
 
-from conftest import FakeClient, msg, tool_call
+from conftest import FakeClient, msg, tool_call, verify_reply
 from wikiagent import okf
-from wikiagent.agent import Operations, git_head, parse_record
+from wikiagent.agent import Operations, clean_findings, git_head
 from wikiagent.primitives import GREP_MAX_HITS, Primitives, SandboxError
 from wikiagent.store import LocalStore
 
@@ -93,45 +91,60 @@ def test_grep_truncation_announces_itself(prims, tmp_path):
 
 # --- the finding record ---------------------------------------------------
 
-def test_parse_record_tolerates_prose_and_fences():
-    raw = ('Here you go:\n```json\n{"findings": [{"outcome": "confirmed", '
-           '"found_at": "evidence/x.py:1", "reachable_from": "evidence/y.py:2"}]}\n```')
-    assert parse_record(raw)["findings"] == [
-        {"outcome": "confirmed", "found_at": "evidence/x.py:1", "reachable_from": "evidence/y.py:2"}]
-
-
-def test_parse_record_reports_garbage_instead_of_raising():
-    assert "error" in parse_record("I could not do it, sorry.")
-
-
 @pytest.mark.parametrize("outcome", ["confirmed", "drifted", "unreachable"])
-def test_parse_record_downgrades_uncited_claims_to_undetermined(outcome):
+def test_uncited_claims_are_downgraded_to_undetermined(outcome):
     """Reachability is enforced by the schema, not the prompt (ADR 0018): a
     finding that asserts confirmed/drifted/unreachable without both citations
     is not trustworthy and must not be believed as-is."""
-    raw = json.dumps({"findings": [{"outcome": outcome, "claim": "x"}]})
-    assert parse_record(raw)["findings"][0]["outcome"] == "undetermined"
+    assert clean_findings([{"outcome": outcome, "claim": "x"}])[0]["outcome"] \
+        == "undetermined"
 
 
-def test_parse_record_keeps_a_fully_cited_outcome():
-    raw = json.dumps({"findings": [
+def test_a_fully_cited_outcome_is_kept():
+    assert clean_findings([
         {"outcome": "unreachable", "found_at": "evidence/x.py:1",
-         "reachable_from": "nothing — dead code"}]})
-    assert parse_record(raw)["findings"][0]["outcome"] == "unreachable"
+         "reachable_from": "nothing — dead code"}])[0]["outcome"] == "unreachable"
+
+
+def test_findings_that_are_not_a_list_are_rejected(prims):
+    """The tool schema asks for an array; a weak model sends the JSON-encoded
+    string of one. That is a call to resend, never a verification with no
+    findings — which would read as 'nothing wrong with this page'."""
+    client = FakeClient([
+        msg(tool_calls=[tool_call("record_findings",
+                                  {"findings": "[]", "summary": "s"})]),
+        *verify_reply(FINDINGS),
+    ])
+    record = Operations(prims, client, model="m").verify("services/payments.md")
+    assert len(record["findings"]) == 2
+    resent = [m["content"] for m in client.calls[-1]["messages"] if m.get("role") == "tool"]
+    assert resent[0].startswith("error:")
+
+
+def test_a_verify_that_never_records_is_an_error_not_an_empty_pass(prims):
+    """A model that narrates its findings instead of calling record_findings has
+    failed the verification. Returning a finding-less record instead would make
+    the page read as checked and clean."""
+    client = FakeClient([msg(content="Everything looks fine to me.")] * 8)
+    record = Operations(prims, client, model="m").verify("services/payments.md")
+    assert "record_findings" in record["error"]
 
 
 def test_verify_stamps_page_and_commit(prims):
-    client = FakeClient([msg(content=json.dumps({"findings": FINDINGS, "summary": "ok"}))])
+    client = FakeClient(verify_reply(FINDINGS, summary="ok"))
     ops = Operations(prims, client, model="m")
     record = ops.verify("wiki/services/payments.md")
     assert record["page"] == "services/payments.md"
     assert record["commit"] == "unknown"  # tmp_path is not a git repo
     assert len(record["findings"]) == 2
+    assert record["summary"] == "ok"
 
 
 def test_verify_has_no_write_tool(prims):
-    """Read-only by tool omission, not by asking the model nicely (ADR 0018)."""
-    client = FakeClient([msg(content='{"findings": []}')])
+    """Read-only by tool omission, not by asking the model nicely (ADR 0018).
+    record_findings is offered, but it only queues a record for the human-gated
+    apply step — it touches no page."""
+    client = FakeClient(verify_reply([]))
     Operations(prims, client, model="m").verify("services/payments.md")
     offered = {t["function"]["name"] for t in client.calls[0]["tools"]}
     assert "write_file" not in offered and "append_log" not in offered
@@ -145,7 +158,7 @@ def test_verify_reaches_the_evidence_tree_through_the_tool_loop(prims):
         msg(tool_calls=[tool_call("list_dir", {"path": "evidence", "recursive": True})]),
         msg(tool_calls=[tool_call("grep", {"pattern": "PaymentService", "root": "evidence"},
                                   id="call_2")]),
-        msg(content='{"findings": [], "summary": "checked"}'),
+        *verify_reply([]),
     ])
     Operations(prims, client, model="m").verify("services/payments.md")
     tool_results = [m["content"] for m in client.calls[-1]["messages"]
@@ -157,11 +170,10 @@ def test_verify_reaches_the_evidence_tree_through_the_tool_loop(prims):
 def test_verify_all_gives_each_page_its_own_call(prims):
     (prims.store.root / "services" / "billing.md").write_text(
         "---\ntype: Concept\n---\n\nx\n", encoding="utf-8")
-    client = FakeClient([msg(content='{"findings": []}'),
-                         msg(content='{"findings": []}')])
+    client = FakeClient(verify_reply([]) + verify_reply([]))
     records = Operations(prims, client, model="m").verify_all()
     assert [r["page"] for r in records] == ["services/billing.md", "services/payments.md"]
-    assert len(client.calls) == 2
+    assert len(client.calls) == 4  # two turns each, and neither page shares a loop
 
 
 # --- status rollup --------------------------------------------------------
@@ -292,7 +304,7 @@ def _router(prims, responses):
 def test_verify_page_queues_findings_without_writing(prims):
     r = _router(prims, [msg(tool_calls=[tool_call("verify_page",
                                                   {"page": "services/payments.md"})]),
-                        msg(content=json.dumps({"findings": FINDINGS})),
+                        *verify_reply(FINDINGS),
                         msg(content="done")])
     r.handle("verify the payments page")
     assert [rec["page"] for rec in r.pending_records] == ["services/payments.md"]
@@ -310,8 +322,8 @@ def test_two_verify_page_calls_in_one_turn_both_stay_pending(prims):
                                   id="call_1"),
                         tool_call("verify_page", {"page": "services/billing.md"},
                                   id="call_2")]),
-        msg(content=json.dumps({"findings": FINDINGS})),
-        msg(content=json.dumps({"findings": []})),
+        *verify_reply(FINDINGS),
+        *verify_reply([]),
         msg(content="done"),
     ])
     r.handle("verify the payments and billing pages")
@@ -425,3 +437,15 @@ def test_evidence_dir_accepts_the_old_code_dir_setting(monkeypatch, tmp_path):
     assert load_settings().evidence_dir == tmp_path / "legacy"
     monkeypatch.setenv("EVIDENCE_DIR", str(tmp_path / "current"))
     assert load_settings().evidence_dir == tmp_path / "current"  # the new name wins
+
+
+@pytest.mark.parametrize("outcome", ["confirmed", "drifted", "unreachable"])
+def test_a_citation_that_says_nothing_was_found_is_not_a_citation(outcome):
+    """Observed live on a 9B: `drifted` with found_at "not found in evidence/".
+    Absence is not contradiction and not dead code — it is undetermined. A page
+    marked drift_detected on a claim nobody located sends a human to fix
+    something that may be perfectly fine."""
+    assert clean_findings([{"claim": "x", "outcome": outcome,
+                            "found_at": "not found in evidence/",
+                            "reachable_from": "no evidence anywhere"}])[0]["outcome"] \
+        == "undetermined"
