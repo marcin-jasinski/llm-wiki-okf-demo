@@ -302,6 +302,7 @@ def render_verification(findings: list[dict], *, commit: str, when: str,
         "",
     ]
     excerpted = _excerpted(findings, MAX_EXCERPT_FINDINGS)
+    quoted: set[int] = set()  # findings that actually rendered an excerpt
     for n, f in enumerate(findings):
         lines.append(f"- **{f.get('outcome', 'undetermined')}** — "
                      f"\"{str(f.get('claim', '')).strip()}\"")
@@ -319,11 +320,16 @@ def render_verification(findings: list[dict], *, commit: str, when: str,
                 excerpt = _evidence_excerpt(evidence_dir, value)
                 if excerpt:
                     lines.append(excerpt.rstrip("\n"))
-    if evidence_dir is not None and len(excerpted) < len(findings):
+                    quoted.add(n)
+    # Counted from what was actually rendered, never from the budget. A page
+    # whose findings are all `undetermined` cites no file:line at all, so it
+    # quotes nothing — and announcing "excerpts shown for 4 of 6 findings" over
+    # a page with no code on it is the note lying about its own page.
+    if quoted and len(excerpted) < len(findings):
         # Said out loud, because a reader who sees code under some findings and
         # not others should know that is a display budget and not a claim that
         # the rest are unevidenced.
-        lines += ["", f"_Code excerpts shown for {len(excerpted)} of "
+        lines += ["", f"_Code excerpts shown for {len(quoted)} of "
                       f"{len(findings)} findings (drift first); the rest cite "
                       f"`path:line` only._"]
     return "\n".join(lines) + "\n"

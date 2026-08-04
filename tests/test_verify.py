@@ -528,3 +528,28 @@ def test_no_budget_note_when_everything_is_excerpted(tmp_path):
     out = okf.render_verification([_cited(0)], commit="abc", when="2026-08-04",
                                   status="active", evidence_dir=tmp_path)
     assert "Code excerpts shown for" not in out
+
+
+def test_no_budget_note_on_a_page_that_quoted_nothing(tmp_path):
+    """All-undetermined findings cite no file:line, so nothing is quoted.
+    Announcing "excerpts shown for 4 of 6" over a page with no code on it is the
+    note lying about its own page (seen live on the incident page)."""
+    findings = [{"claim": f"c{n}", "outcome": "undetermined",
+                 "found_at": "not found in evidence/",
+                 "reachable_from": "no evidence anywhere"} for n in range(6)]
+    out = okf.render_verification(findings, commit="abc", when="2026-08-04",
+                                  status="unverified", evidence_dir=tmp_path)
+    assert "```" not in out
+    assert "Code excerpts shown for" not in out
+
+
+def test_the_note_counts_what_was_quoted_not_what_was_budgeted(tmp_path):
+    """Only two of the four budgeted findings resolve to a real file."""
+    for n in (0, 1):
+        (tmp_path / f"f{n}.java").write_text("a\nb\nc\n", encoding="utf-8")
+    findings = [_cited(n) for n in range(2)] + [
+        {"claim": "x", "outcome": "confirmed", "found_at": "not found in evidence/",
+         "reachable_from": "none"} for _ in range(6)]
+    out = okf.render_verification(findings, commit="abc", when="2026-08-04",
+                                  status="active", evidence_dir=tmp_path)
+    assert "Code excerpts shown for 2 of 8 findings" in out
