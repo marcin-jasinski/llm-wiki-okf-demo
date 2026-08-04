@@ -565,3 +565,23 @@ def test_ingest_only_offers_fetch_url_for_a_url(wiki):
 
     assert "fetch_url" not in offered("sources/a.txt")
     assert "fetch_url" in offered("https://example.com/spec")
+
+
+def test_the_model_is_told_when_the_budget_is_nearly_spent(wiki):
+    """MAX_ITERATIONS is a ceiling the model cannot see, so it does not ration
+    against it. Measured on a 9B: seven of fourteen verify_all pages died at the
+    ceiling with findings in hand and no turn left to report them."""
+    from wikiagent.agent import WRAP_UP_MARGIN
+    # Explores forever, never writes: the shape that used to hit the ceiling.
+    client = FakeClient([msg(tool_calls=[tool_call("read_file",
+                                                   {"path": "sources/a.txt"}, id=f"c{i}")])
+                         for i in range(MAX_ITERATIONS)])
+    make_ops(wiki, client).ingest("sources/a.txt")
+    nudged = [m for m in client.calls[-1]["messages"]
+              if m.get("role") == "user" and "cut off" in (m.get("content") or "")]
+    assert len(nudged) == 1, "exactly one wrap-up, not one per turn"
+    assert "write_file" in nudged[0]["content"], "names the tool still owed"
+    # It arrives with turns left to act on it, not on the very last one.
+    sent_at = next(n for n, c in enumerate(client.calls)
+                   if any("cut off" in (m.get("content") or "") for m in c["messages"]))
+    assert MAX_ITERATIONS - sent_at >= WRAP_UP_MARGIN - 1

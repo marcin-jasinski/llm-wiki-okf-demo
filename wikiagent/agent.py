@@ -295,6 +295,33 @@ blockquote {{ border-left: 3px solid #ccc; margin-left: 0; padding-left: 1em; co
 # nothing burns the full MAX_ITERATIONS in paid API calls to say nothing.
 MAX_NUDGES = 3
 
+# How many iterations from the end the model is told the budget is nearly spent.
+#
+# MAX_ITERATIONS is a ceiling the model cannot see, and a model that cannot see
+# it does not ration against it. A capable one self-limits anyway; a small local
+# one explores until it is cut off and the whole Operation returns "stopped:"
+# with nothing to show — measured on qwen3.5-9b, where SEVEN of fourteen pages
+# in one verify_all died exactly this way, each after 60 productive tool calls.
+# Every one of those runs had findings in hand and no turn left to report them.
+#
+# So spend the last few turns telling it to land: a partial result is worth
+# something and being cut off is worth nothing. The margin needs to be more than
+# one turn because the model usually answers a wrap-up with one more tool call
+# before it complies.
+WRAP_UP_MARGIN = 5
+
+
+def _wrap_up(required_tool: str | None) -> str:
+    """The 'your budget is nearly spent' message, addressed to whatever the
+    Operation still owes: the tool it has not called yet, or its final answer."""
+    finish = (f"call {required_tool} NOW with what you have established so far"
+              if required_tool else "give your final answer NOW")
+    return (f"You have about {WRAP_UP_MARGIN} tool calls left before this "
+            f"operation is cut off and everything you have found is discarded. "
+            f"Stop exploring and {finish}. An incomplete result is worth "
+            f"something; being cut off is worth nothing. Do not start a new "
+            f"line of investigation.")
+
 
 def is_answer(text: str) -> bool:
     """Whether an Operation's return value is a real result rather than the
@@ -355,7 +382,7 @@ def run_tool_loop(client, model: str, messages: list, tools: list, dispatch,
     required_tool_called = required_tool is None
     nudges = 0
     stopped = "stopped: iteration limit reached without a final answer"
-    for _ in range(MAX_ITERATIONS):
+    for i in range(MAX_ITERATIONS):
         response = client.chat.completions.create(
             model=model, messages=messages, tools=tools,
             temperature=temperature(),
@@ -437,6 +464,10 @@ def run_tool_loop(client, model: str, messages: list, tools: list, dispatch,
             if c.function.name == required_tool and not result.startswith("error:"):
                 required_tool_called = True
             messages.append({"role": "tool", "tool_call_id": c.id, "content": result})
+        if i == MAX_ITERATIONS - WRAP_UP_MARGIN:
+            messages.append({"role": "user", "content": _wrap_up(required_tool
+                                                                 if not required_tool_called
+                                                                 else None)})
     # Leave `messages` ending on an assistant turn, not a tool result, so the
     # Router's persistent history stays a valid conversation.
     messages.append({"role": "assistant", "content": stopped})
@@ -708,6 +739,17 @@ def _enforce_citations(f: dict) -> dict:
     return f
 
 
+def _reads_sources(name: str, args: dict) -> bool:
+    """Whether this tool call would reach the Raw Sources Tree. `args` is model
+    output, so every field is treated as maybe-absent and maybe-not-a-string."""
+    if name == "grep":
+        return str(args.get("root") or "").strip() == "sources"
+    if name in ("read_file", "list_dir"):
+        path = str(args.get("path") or "").replace("\\", "/").strip("/")
+        return path.split("/")[0] == "sources"
+    return False
+
+
 def clean_findings(findings) -> list[dict] | None:
     """A verification's findings list, normalized, or None if it isn't a list.
 
@@ -945,8 +987,24 @@ class Operations:
         """Verify's one non-Primitives tool: `record_findings` is how the
         verification ENDS, not something it does to the wiki. Read-only still —
         it stashes the record for the human-gated apply step, exactly like
-        record_supersession queues rather than performs (ADR 0018, ADR 0022)."""
+        record_supersession queues rather than performs (ADR 0018, ADR 0022).
+
+        Also the one place `sources/` is closed off. Verify checks the wiki
+        against the Evidence Tree; the raw sources are the documents the page
+        was written FROM, so a page checked against them is checked against
+        itself. Measured on qwen3.5-9b: two pages came back `active` with every
+        citation pointing at a .docx in sources/ — seven confirmations that
+        confirmed nothing, which is the exact outcome the prompt calls far worse
+        than an honest undetermined. Closed by tool rather than by prompt, the
+        same way Query is read-only by tool omission: the prompt already said
+        evidence/ and the model went to sources/ anyway.
+        """
         if name != "record_findings":
+            if _reads_sources(name, args):
+                return ("error: Verify cannot read sources/ — those are the documents "
+                        "this page was written from, so checking the page against them "
+                        "proves nothing. Check it against evidence/ instead, and if a "
+                        "claim cannot be settled there, say `undetermined`.")
             return self._dispatch(name, args)
         findings = clean_findings(args.get("findings"))
         if findings is None:

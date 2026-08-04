@@ -222,6 +222,31 @@ def page_status(findings: list[dict]) -> str:
 _CITATION_RE = re.compile(r"([^\s:]+\.\w+):(\d+)")
 EXCERPT_WINDOW = 3  # lines of context on each side of the cited line (ticket 08)
 
+# How many findings on one page carry an inline evidence excerpt. Each excerpted
+# finding shows up to two — found_at and reachable_from — so this is a ceiling of
+# roughly eight code blocks per page.
+#
+# Measured on a real run: one page came back with thirty, which buries the
+# documentation the page exists to be under a partial copy of the source tree.
+# The cap only decides what is QUOTED; every finding still prints its
+# `path:line`, so nothing becomes unverifiable — a reader who wants the twelfth
+# excerpt opens the file.
+MAX_EXCERPT_FINDINGS = 4
+
+
+def _excerpted(findings: list[dict], limit: int) -> set[int]:
+    """Indices of the findings whose citations get an inline excerpt.
+
+    Drift first, deliberately, and not in document order. The excerpt exists to
+    put the contradicting code in front of a reader, so spending the budget in
+    order would quote four confirmations and drop the single `drifted` finding
+    the whole verification is about. `sorted` is stable, so within each group the
+    page's own order survives.
+    """
+    order = sorted(range(len(findings)),
+                   key=lambda i: findings[i].get("outcome") not in SUPERSEDING)
+    return set(order[:limit])
+
 
 def _evidence_excerpt(evidence_dir: Path | None, citation: str) -> str:
     """A fenced, indented excerpt of the lines around `citation`'s `path:line`
@@ -276,7 +301,8 @@ def render_verification(findings: list[dict], *, commit: str, when: str,
         f"Page status: **{status}**.",
         "",
     ]
-    for f in findings:
+    excerpted = _excerpted(findings, MAX_EXCERPT_FINDINGS)
+    for n, f in enumerate(findings):
         lines.append(f"- **{f.get('outcome', 'undetermined')}** — "
                      f"\"{str(f.get('claim', '')).strip()}\"")
         supersedes = f.get("outcome") in SUPERSEDING
@@ -289,10 +315,17 @@ def render_verification(findings: list[dict], *, commit: str, when: str,
             if not value:
                 continue
             lines.append(f"  - {label}: {value}")
-            if key in ("found_at", "reachable_from"):
+            if key in ("found_at", "reachable_from") and n in excerpted:
                 excerpt = _evidence_excerpt(evidence_dir, value)
                 if excerpt:
                     lines.append(excerpt.rstrip("\n"))
+    if evidence_dir is not None and len(excerpted) < len(findings):
+        # Said out loud, because a reader who sees code under some findings and
+        # not others should know that is a display budget and not a claim that
+        # the rest are unevidenced.
+        lines += ["", f"_Code excerpts shown for {len(excerpted)} of "
+                      f"{len(findings)} findings (drift first); the rest cite "
+                      f"`path:line` only._"]
     return "\n".join(lines) + "\n"
 
 

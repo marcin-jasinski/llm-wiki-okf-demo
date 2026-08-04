@@ -429,6 +429,11 @@ def test_evidence_dir_accepts_the_old_code_dir_setting(monkeypatch, tmp_path):
     """A rename that silently disables Verify in an existing .env is worse than
     a redundant setting (ADR 0026)."""
     from wikiagent.config import load_settings
+    # Hermetic: load_settings() calls load_dotenv(), which reads the developer's
+    # real .env and puts EVIDENCE_DIR back after the delenv below. This test is
+    # about the precedence rule, not about reading a file — so whether the
+    # machine running it happens to set the new name must not decide the result.
+    monkeypatch.setattr("wikiagent.config.load_dotenv", lambda *a, **k: None)
     for var in ("EVIDENCE_DIR", "DOMAIN_DIR"):
         monkeypatch.delenv(var, raising=False)
     for var, value in (("WIKI_DIR", str(tmp_path)), ("RAW_SOURCES_DIR", str(tmp_path)),
@@ -449,3 +454,77 @@ def test_a_citation_that_says_nothing_was_found_is_not_a_citation(outcome):
                             "found_at": "not found in evidence/",
                             "reachable_from": "no evidence anywhere"}])[0]["outcome"] \
         == "undetermined"
+
+
+@pytest.mark.parametrize("name,args", [
+    ("read_file", {"path": "sources/design.docx"}),
+    ("read_file", {"path": "/sources/design.docx"}),
+    ("list_dir", {"path": "sources"}),
+    ("grep", {"pattern": "invoice", "root": "sources"}),
+])
+def test_verify_cannot_read_the_raw_sources(prims, name, args):
+    """A page checked against the document it was written from is checked
+    against itself. Measured on a 9B: two pages came back `active` with every
+    citation pointing at a .docx in sources/ — confirmations confirming nothing."""
+    client = FakeClient([
+        msg(tool_calls=[tool_call(name, args)]),
+        *verify_reply([]),
+    ])
+    Operations(prims, client, model="m").verify("services/payments.md")
+    first = [m["content"] for m in client.calls[-1]["messages"] if m.get("role") == "tool"][0]
+    assert first.startswith("error:") and "sources/" in first
+
+
+def test_verify_still_reaches_the_evidence_tree(prims):
+    """The sources/ guard must not touch evidence/ — that is the whole job."""
+    client = FakeClient([
+        msg(tool_calls=[tool_call("grep", {"pattern": "PaymentService", "root": "evidence"})]),
+        *verify_reply([]),
+    ])
+    Operations(prims, client, model="m").verify("services/payments.md")
+    first = [m["content"] for m in client.calls[-1]["messages"] if m.get("role") == "tool"][0]
+    assert "evidence/PaymentService.java:1:" in first
+
+
+# --- the excerpt budget ----------------------------------------------------
+
+def _cited(n, outcome="confirmed"):
+    return {"claim": f"c{n}", "outcome": outcome, "section": "",
+            "found_at": f"evidence/f{n}.java:2", "reachable_from": f"evidence/f{n}.java:2"}
+
+
+def test_excerpts_are_capped_per_page(tmp_path):
+    """One live page came back with thirty code blocks, burying the documentation
+    under a partial copy of the source tree."""
+    for n in range(10):
+        (tmp_path / f"f{n}.java").write_text("a\nb\nc\n", encoding="utf-8")
+    out = okf.render_verification([_cited(n) for n in range(10)], commit="abc",
+                                  when="2026-08-04", status="active",
+                                  evidence_dir=tmp_path)
+    assert out.count("```java") == okf.MAX_EXCERPT_FINDINGS * 2
+    # every finding still carries its citation — the cap hides quotes, not evidence
+    assert all(f"evidence/f{n}.java:2" in out for n in range(10))
+    assert "Code excerpts shown for 4 of 10 findings" in out
+
+
+def test_the_excerpt_budget_goes_to_drift_first(tmp_path):
+    """Spending it in document order would quote the confirmations and drop the
+    one drifted finding the whole verification is about. Findings still RENDER in
+    the page's own order — priority decides which are quoted, not where."""
+    for n in range(6):
+        (tmp_path / f"f{n}.java").write_text(f"x\nclass F{n} {{}}\ny\n", encoding="utf-8")
+    findings = [_cited(n) for n in range(5)] + [_cited(5, "drifted")]
+    out = okf.render_verification(findings, commit="abc", when="2026-08-04",
+                                  status="drift_detected", evidence_dir=tmp_path)
+    assert out.count("```java") == okf.MAX_EXCERPT_FINDINGS * 2
+    assert "class F5" in out, "the drifted finding must be quoted"
+    # and two of the five confirmed ones lost their quote to it
+    unquoted = [n for n in range(5) if f"class F{n}" not in out]
+    assert len(unquoted) == 2
+
+
+def test_no_budget_note_when_everything_is_excerpted(tmp_path):
+    (tmp_path / "f0.java").write_text("a\nb\nc\n", encoding="utf-8")
+    out = okf.render_verification([_cited(0)], commit="abc", when="2026-08-04",
+                                  status="active", evidence_dir=tmp_path)
+    assert "Code excerpts shown for" not in out
